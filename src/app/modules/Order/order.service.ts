@@ -143,7 +143,7 @@ const buildOrderSnapshot = (
     title: product.title,
     slug: product.slug,
     sku: product.sku,
-    image: product.images[0],
+    image: product.images?.[0] || '',
     brand: resolveName(product.brand),
     category: resolveName(product.category),
     unitPrice,

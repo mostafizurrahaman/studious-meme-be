@@ -7,7 +7,7 @@ const cartItemSnapshotSchema = new Schema<ICartItemSnapshot>(
     brand: { type: String, required: true },
     category: { type: String, required: true },
     categorySlug: { type: String },
-    image: { type: String, required: true },
+    image: { type: String, default: '' },
     sku: { type: String, required: true },
     slug: { type: String, required: true },
     price: { type: Number, required: true },
