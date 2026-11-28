@@ -58,7 +58,7 @@ router
 router
   .route('/orders/:orderId')
   .get(
-    auth(ROLE.USER, ROLE.ADMIN, ROLE.SUPER_ADMIN),
+    auth(ROLE.USER, ROLE.ADMIN, ROLE.SUPER_ADMIN, ROLE.MODERATOR),
     actionLimiter,
     OrderController.getSingleOrder,
   );

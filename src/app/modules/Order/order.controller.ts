@@ -81,10 +81,14 @@ const getMySingleOrder = asyncHandler(async (req, res) => {
 const getSingleOrder = asyncHandler(async (req, res) => {
   const orderId = getSingleParam(req.params.orderId);
 
-  const result =
-    req.user.role === ROLE.ADMIN || req.user.role === ROLE.SUPER_ADMIN
-      ? await OrderService.getOrderByIdFromDB(orderId)
-      : await OrderService.getSingleOrderForUserFromDB(req.user, orderId);
+  const isPrivilegedStaff =
+    req.user.role === ROLE.ADMIN ||
+    req.user.role === ROLE.SUPER_ADMIN ||
+    req.user.role === ROLE.MODERATOR;
+
+  const result = isPrivilegedStaff
+    ? await OrderService.getOrderByIdFromDB(orderId)
+    : await OrderService.getSingleOrderForUserFromDB(req.user, orderId);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
