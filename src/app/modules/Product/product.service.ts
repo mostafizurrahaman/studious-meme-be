@@ -391,12 +391,6 @@ const createProductIntoDB = async (
           ? payload.images
           : [];
 
-    if (images.length === 0) {
-      throw new AppError(
-        httpStatus.BAD_REQUEST,
-        'At least one product image is required!',
-      );
-    }
     if (images.length > MAX_PRODUCT_IMAGES) {
       throw new AppError(
         httpStatus.BAD_REQUEST,
@@ -1307,7 +1301,7 @@ const updateProductIntoDB = async (
       uploadedImages.push(secure_url);
     }
 
-    const existingImages = existingProduct.images;
+    const existingImages = existingProduct.images ?? [];
     const retainedImages = Array.isArray(payload.images)
       ? payload.images
       : existingImages;
@@ -1333,12 +1327,6 @@ const updateProductIntoDB = async (
       ? extractYouTubeVideoId(youtubeVideoUrl)
       : undefined;
 
-    if (nextImages.length === 0) {
-      throw new AppError(
-        httpStatus.BAD_REQUEST,
-        'At least one product image is required!',
-      );
-    }
     if (nextImages.length > MAX_PRODUCT_IMAGES) {
       throw new AppError(
         httpStatus.BAD_REQUEST,

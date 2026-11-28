@@ -15,11 +15,11 @@ const productSchema = new Schema<IProduct>(
     sku: { type: String, required: [true, 'SKU is required!'], unique: true },
     images: {
       type: [String],
-      required: [true, 'At least one product image is required!'],
+      default: [],
       validate: {
         validator: (value: string[]) =>
-          Array.isArray(value) && value.length > 0 && value.length <= 5,
-        message: 'Product images must be between 1 and 5 items!',
+          !value || (Array.isArray(value) && value.length <= 5),
+        message: 'Product images must be between 0 and 5 items!',
       },
     },
     imageAlt: {
