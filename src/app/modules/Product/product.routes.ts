@@ -72,6 +72,31 @@ router
 // 5. search products with keyword suggestions
 router.route('/search').get(publicLimiter, ProductController.searchProducts);
 
+// 6. Trash & Recovery Management (Admin only)
+router
+  .route('/trash')
+  .get(
+    auth(ROLE.ADMIN, ROLE.SUPER_ADMIN),
+    adminLimiter,
+    ProductController.getTrashProducts,
+  );
+
+router
+  .route('/trash/restore/:id')
+  .patch(
+    auth(ROLE.ADMIN, ROLE.SUPER_ADMIN),
+    adminLimiter,
+    ProductController.restoreProduct,
+  );
+
+router
+  .route('/trash/permanent/:id')
+  .delete(
+    auth(ROLE.ADMIN, ROLE.SUPER_ADMIN),
+    adminLimiter,
+    ProductController.forceDeleteProduct,
+  );
+
 router
   .route('/:id/admin')
   .get(

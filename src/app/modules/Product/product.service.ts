@@ -201,6 +201,7 @@ const buildProductFilters = async (query: Record<string, unknown>) => {
 
   filter.isActive = includeInactive ? undefined : true;
   if (filter.isActive === undefined) delete filter.isActive;
+  filter.isDeleted = { $ne: true };
 
   if (searchTerm) {
     and.push({
@@ -506,6 +507,11 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
     isAdminPanel,
   } = query;
 
+  const shouldIncludeInactive =
+    includeInactive === true || String(includeInactive) === 'true';
+  const isFromAdminPanel =
+    isAdminPanel === true || String(isAdminPanel) === 'true';
+
   const currentPage = toPositiveNumber(page, 1);
   const currentLimit = toPositiveNumber(limit, 10);
   const skip = (currentPage - 1) * currentLimit;
@@ -636,14 +642,18 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
 
           minimumShouldMatch: 1,
 
-          filter: [
-            {
-              equals: {
-                value: true,
-                path: 'isActive',
-              },
-            },
-          ],
+          ...(shouldIncludeInactive
+            ? {}
+            : {
+                filter: [
+                  {
+                    equals: {
+                      value: true,
+                      path: 'isActive',
+                    },
+                  },
+                ],
+              }),
         },
       },
     });
@@ -655,10 +665,17 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
     });
   }
 
-  if (!includeInactive) {
+  if (!shouldIncludeInactive) {
     pipeline.push({
       $match: {
         isActive: true,
+        isDeleted: { $ne: true },
+      },
+    });
+  } else {
+    pipeline.push({
+      $match: {
+        isDeleted: { $ne: true },
       },
     });
   }
@@ -797,7 +814,7 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
             description: 1,
             metaTitle: 1,
             metaDescription: 1,
-            isActive: true,
+            isActive: 1,
             subCategories: {
               $filter: {
                 input: '$subCategories',
@@ -990,7 +1007,7 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
     });
   }
 
-  // if (!includeInactive) {
+  // if (!shouldIncludeInactive) {
   //   pipeline.push({
   //     $match: {
   //       isSubCategoryActive: true,
@@ -1024,7 +1041,7 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
     },
   });
 
-  if (isAdminPanel) {
+  if (isFromAdminPanel) {
     pipeline.push({
       $project: {
         metaTitle: 0,
@@ -1106,7 +1123,7 @@ const getProductDetailsForAdmin = async (id: string) => {
             description: 1,
             metaTitle: 1,
             metaDescription: 1,
-            isActive: true,
+            isActive: 1,
             subCategories: {
               $filter: {
                 input: '$subCategories',
@@ -1247,7 +1264,10 @@ const getAllActiveProductsFromDB = async (query: Record<string, unknown>) => {
 
 // 4. getProductBySlugFromDB
 const getProductBySlugFromDB = async (slug: string) => {
-  const doc = await ProductModel.findOne({ slug: normalizeSlug(slug) })
+  const doc = await ProductModel.findOne({
+    slug: normalizeSlug(slug),
+    isDeleted: { $ne: true },
+  })
     .populate('brand')
     .populate('category')
     .lean();
@@ -1260,6 +1280,7 @@ const getActiveProductBySlugFromDB = async (slug: string) => {
   const doc = await ProductModel.findOne({
     slug: normalizeSlug(slug),
     isActive: true,
+    isDeleted: { $ne: true },
   })
     .populate({ path: 'brand', match: { isActive: true } })
     .populate({ path: 'category', match: { isActive: true } })
@@ -1281,7 +1302,10 @@ const updateProductIntoDB = async (
   payload: Partial<IProduct>,
   imageFiles?: MulterFile[] | { [fieldname: string]: MulterFile[] },
 ) => {
-  const existingProduct = await ProductModel.findOne({ slug }).select('images');
+  const existingProduct = await ProductModel.findOne({
+    slug,
+    isDeleted: { $ne: true },
+  }).select('images category subCategorySlug');
 
   if (!existingProduct) {
     throw new AppError(httpStatus.NOT_FOUND, 'Product not found!');
@@ -1393,10 +1417,14 @@ const updateProductIntoDB = async (
       }
     }
 
-    const updated = await ProductModel.findOneAndUpdate({ slug }, updateQuery, {
-      returnDocument: 'after',
-      runValidators: true,
-    });
+    const updated = await ProductModel.findOneAndUpdate(
+      { slug, isDeleted: { $ne: true } },
+      updateQuery,
+      {
+        returnDocument: 'after',
+        runValidators: true,
+      },
+    );
 
     if (!updated) {
       await Promise.all(
@@ -1425,15 +1453,432 @@ const updateProductIntoDB = async (
   }
 };
 
-// 5. deleteProductFromDB
+// 5. deleteProductFromDB (Soft delete to trash)
 const deleteProductFromDB = async (slug: string) => {
-  const product = await ProductModel.findOneAndDelete({ slug });
+  const product = await ProductModel.findOneAndUpdate(
+    { slug, isDeleted: { $ne: true } },
+    {
+      isActive: false,
+      isDeleted: true,
+      deletedAt: new Date(),
+    },
+    { returnDocument: 'after' },
+  );
   if (!product) {
     throw new AppError(httpStatus.NOT_FOUND, 'Product not found!');
   }
 
+  return product;
+};
+
+// 5.1. getTrashProductsFromDB (Admin - Aggregation Pipeline)
+const getTrashProductsFromDB = async (query: Record<string, unknown> = {}) => {
+  const {
+    page = 1,
+    limit = DEFAULT_PRODUCTS_LIMIT,
+    sort,
+    searchTerm,
+    brand,
+    b,
+    category,
+    c,
+    subCategory,
+    subCategorySlug,
+  } = query;
+
+  const currentPage = toPositiveNumber(page, 1);
+  const currentLimit = toPositiveNumber(limit, DEFAULT_PRODUCTS_LIMIT);
+  const skip = (currentPage - 1) * currentLimit;
+
+  const pipeline: PipelineStage[] = [];
+
+  const searchTermValue = getString(searchTerm);
+
+  if (searchTermValue) {
+    pipeline.push({
+      $search: {
+        index: 'ProductSearch',
+        compound: {
+          should: [
+            {
+              phrase: {
+                query: searchTermValue,
+                path: 'title',
+                slop: 2,
+                score: { boost: { value: 15 } },
+              },
+            },
+            {
+              text: {
+                query: searchTermValue,
+                path: 'title',
+                score: { boost: { value: 10 } },
+                fuzzy: { maxEdits: 1, prefixLength: 2 },
+              },
+            },
+            {
+              text: {
+                query: searchTermValue,
+                path: 'brandName',
+                score: { boost: { value: 6 } },
+              },
+            },
+            {
+              text: {
+                query: searchTermValue,
+                path: 'subCategoryName',
+                score: { boost: { value: 5 } },
+              },
+            },
+            {
+              text: {
+                query: searchTermValue,
+                path: 'categoryName',
+                score: { boost: { value: 4 } },
+              },
+            },
+            {
+              text: {
+                query: searchTermValue,
+                path: 'sku',
+                score: { boost: { value: 2 } },
+              },
+            },
+          ],
+          minimumShouldMatch: 1,
+        },
+      },
+    });
+
+    pipeline.push({
+      $addFields: {
+        score: { $meta: 'searchScore' },
+      },
+    });
+  }
+
+  // Strictly match only deleted (trash) products
+  pipeline.push({
+    $match: {
+      isDeleted: true,
+    },
+  });
+
+  const filterCategory = getString(category || c);
+  const filterSubCategory = getString(subCategory || subCategorySlug);
+  const filterBrands =
+    getString(brand || b)
+      ?.split(',')
+      ?.map(v => decodeURIComponent(v.trim()))
+      .filter(Boolean) ?? [];
+
+  const brandIds = filterBrands
+    .filter(v => mongoose.isValidObjectId(v))
+    .map(v => new Types.ObjectId(v));
+  const brandTexts = filterBrands.filter(v => !mongoose.isValidObjectId(v));
+
+  if (filterCategory && mongoose.isValidObjectId(filterCategory)) {
+    pipeline.push({
+      $match: {
+        category: new Types.ObjectId(filterCategory),
+      },
+    });
+  }
+
+  if (filterSubCategory) {
+    pipeline.push({
+      $match: {
+        subCategorySlug: filterSubCategory,
+      },
+    });
+  }
+
+  // Lookup Category Details
+  pipeline.push({
+    $lookup: {
+      from: 'categories',
+      let: {
+        categoryId: '$category',
+        productSubCategorySlug: '$subCategorySlug',
+      },
+      as: 'categoryDetails',
+      pipeline: [
+        {
+          $match: {
+            $expr: {
+              $eq: ['$_id', '$$categoryId'],
+            },
+          },
+        },
+        {
+          $project: {
+            name: 1,
+            image: 1,
+            slug: 1,
+            accent: 1,
+            isActive: 1,
+            subCategories: {
+              $filter: {
+                input: '$subCategories',
+                as: 'subCategory',
+                cond: {
+                  $eq: ['$$subCategory.slug', '$$productSubCategorySlug'],
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+  });
+
+  // Lookup Brand Details
+  pipeline.push({
+    $lookup: {
+      from: 'brands',
+      localField: 'brand',
+      foreignField: '_id',
+      as: 'brandDetails',
+    },
+  });
+
+  pipeline.push({
+    $unwind: {
+      path: '$categoryDetails',
+      preserveNullAndEmptyArrays: true,
+    },
+  });
+
+  pipeline.push({
+    $unwind: {
+      path: '$categoryDetails.subCategories',
+      preserveNullAndEmptyArrays: true,
+    },
+  });
+
+  pipeline.push({
+    $unwind: {
+      path: '$brandDetails',
+      preserveNullAndEmptyArrays: true,
+    },
+  });
+
+  // Sorting
+  const sortValue = getString(sort);
+  let sortStage: Record<string, any> = {};
+
+  if (sortValue === 'price-asc') {
+    sortStage = { price: 1, deletedAt: -1, _id: -1 };
+  } else if (sortValue === 'price-desc') {
+    sortStage = { price: -1, deletedAt: -1, _id: -1 };
+  } else if (sortValue === 'oldest') {
+    sortStage = { deletedAt: 1, _id: 1 };
+  } else if (searchTermValue) {
+    sortStage = { score: -1, deletedAt: -1 };
+  } else {
+    sortStage = { deletedAt: -1, _id: -1 };
+  }
+
+  pipeline.push({
+    $sort: sortStage,
+  });
+
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const nowDate = new Date();
+
+  pipeline.push({
+    $addFields: {
+      categoryId: { $ifNull: ['$categoryDetails._id', null] },
+      categoryName: { $ifNull: ['$categoryDetails.name', null] },
+      categorySlug: { $ifNull: ['$categoryDetails.slug', null] },
+      categoryImage: { $ifNull: ['$categoryDetails.image', null] },
+      isCategoryActive: { $ifNull: ['$categoryDetails.isActive', false] },
+      categoryAccent: { $ifNull: ['$categoryDetails.accent', null] },
+
+      subCategoryName: {
+        $ifNull: ['$categoryDetails.subCategories.name', null],
+      },
+      subCategoryImage: {
+        $ifNull: ['$categoryDetails.subCategories.image', null],
+      },
+      subCategorySlug: {
+        $ifNull: ['$categoryDetails.subCategories.slug', null],
+      },
+      isSubCategoryActive: {
+        $cond: {
+          if: { $eq: [{ $ifNull: ['$subCategorySlug', null] }, null] },
+          then: true,
+          else: { $ifNull: ['$categoryDetails.subCategories.isActive', false] },
+        },
+      },
+      subCategoryAccent: {
+        $ifNull: ['$categoryDetails.subCategories.accent', null],
+      },
+
+      brandId: { $ifNull: ['$brandDetails._id', null] },
+      brandName: { $ifNull: ['$brandDetails.name', null] },
+      brandImage: { $ifNull: ['$brandDetails.image', null] },
+      brandSlug: { $ifNull: ['$brandDetails.slug', null] },
+      isBrandActive: { $ifNull: ['$brandDetails.isActive', false] },
+
+      purgeAt: {
+        $add: [{ $ifNull: ['$deletedAt', nowDate] }, THIRTY_DAYS_MS],
+      },
+      daysRemaining: {
+        $max: [
+          0,
+          {
+            $ceil: {
+              $divide: [
+                {
+                  $subtract: [
+                    {
+                      $add: [
+                        { $ifNull: ['$deletedAt', nowDate] },
+                        THIRTY_DAYS_MS,
+                      ],
+                    },
+                    nowDate,
+                  ],
+                },
+                ONE_DAY_MS,
+              ],
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  if (
+    filterCategory &&
+    isSlug(filterCategory) &&
+    !mongoose.isValidObjectId(filterCategory)
+  ) {
+    pipeline.push({
+      $match: {
+        categorySlug: encodeURI(filterCategory),
+      },
+    });
+  }
+
+  const brandFilter: PipelineStage.Match['$match'] = {
+    $or: [],
+  };
+
+  if (brandIds.length > 0) {
+    brandFilter.$or!.push({
+      brand: { $in: brandIds },
+    });
+  }
+
+  if (brandTexts.length > 0) {
+    brandFilter.$or!.push(
+      { brandSlug: { $in: brandTexts } },
+      { brandName: { $in: brandTexts } },
+    );
+  }
+
+  if (brandFilter.$or!.length > 0) {
+    pipeline.push({
+      $match: brandFilter,
+    });
+  }
+
+  pipeline.push({
+    $addFields: {
+      brand: '$brandDetails',
+      category: '$categoryDetails',
+    },
+  });
+
+  pipeline.push({
+    $project: {
+      description: 0,
+      features: 0,
+      metaTitle: 0,
+      metaDescription: 0,
+      youtubeVideoUrl: 0,
+      youtubeVideoId: 0,
+      brandDetails: 0,
+      categoryDetails: 0,
+      'brand.description': 0,
+    },
+  });
+
+  pipeline.push({
+    $facet: {
+      data: [{ $skip: skip }, { $limit: currentLimit }],
+      meta: [{ $count: 'total' }],
+    },
+  });
+
+  const result = await ProductModel.aggregate(pipeline);
+
+  const data = result?.[0]?.data ?? [];
+  const total = result?.[0]?.meta?.[0]?.total || 0;
+  const totalPages = Math.ceil(total / currentLimit) || 1;
+
+  return {
+    data,
+    meta: {
+      page: currentPage,
+      limit: currentLimit,
+      total,
+      totalPages,
+    },
+  };
+};
+
+// 5.2. restoreProductFromDB (Admin)
+const restoreProductFromDB = async (id: string) => {
+  if (!mongoose.isValidObjectId(id)) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid product ID!');
+  }
+
+  const product = await ProductModel.findOneAndUpdate(
+    { _id: id, isDeleted: true },
+    {
+      isDeleted: false,
+      deletedAt: null,
+      isActive: true,
+    },
+    { returnDocument: 'after' },
+  );
+
+  if (!product) {
+    throw new AppError(
+      httpStatus.NOT_FOUND,
+      'Product not found in trash or already restored!',
+    );
+  }
+
+  return product;
+};
+
+// 5.3. forceDeleteProductFromDB (Permanent Delete from DB & R2)
+const forceDeleteProductFromDB = async (id: string) => {
+  if (!mongoose.isValidObjectId(id)) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid product ID!');
+  }
+
+  const product = await ProductModel.findOneAndDelete({
+    _id: id,
+    isDeleted: true,
+  });
+
+  if (!product) {
+    throw new AppError(
+      httpStatus.NOT_FOUND,
+      'Product not found in trash!',
+    );
+  }
+
   if (product.images && product.images.length > 0) {
-    await Promise.all(product.images.map(url => deleteImageByUrl(url)));
+    await Promise.allSettled(
+      product.images.map(url => deleteImageByUrl(url)),
+    );
   }
 
   return product;
@@ -1626,6 +2071,12 @@ const searchProducts = async (searchTerm: string, limit = 10) => {
   const pipeline: PipelineStage[] = [
     searchStage,
     {
+      $match: {
+        isActive: true,
+        isDeleted: { $ne: true },
+      },
+    },
+    {
       $addFields: {
         score: { $meta: 'searchScore' },
       },
@@ -1774,4 +2225,9 @@ export const ProductService = {
   // New endpoints:
   getAllProductsFromDBNew,
   getProductDetailsForAdmin,
+
+  // Trash & Recovery:
+  getTrashProductsFromDB,
+  restoreProductFromDB,
+  forceDeleteProductFromDB,
 };

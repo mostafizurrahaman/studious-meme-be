@@ -177,6 +177,7 @@ const previewCheckoutFromDB = async (payload: CreateOrderPayload) => {
   const products = (await ProductModel.find({
     sku: { $in: skuList },
     isActive: true,
+    isDeleted: { $ne: true },
   })
     .populate('brand', 'name')
     .populate('category', 'name')
@@ -261,6 +262,7 @@ const createOrderIntoDB = async (user: IUser, payload: CreateOrderPayload) => {
   const products = (await ProductModel.find({
     sku: { $in: skuList },
     isActive: true,
+    isDeleted: { $ne: true },
   })
     .populate('brand', 'name')
     .populate('category', 'name')

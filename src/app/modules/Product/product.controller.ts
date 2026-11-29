@@ -1,8 +1,37 @@
 import httpStatus from 'http-status';
+import { JwtPayload } from 'jsonwebtoken';
 import { AppError, asyncHandler, sendResponse } from '../../utils';
+import { verifyToken } from '../../lib';
+import config from '../../config';
+import UserModel from '../User/user.model';
+import { ROLE } from '../User/user.constant';
 import { ProductService } from './product.service';
 import { getParam } from '../../lib/getParam';
 import { TGetAllProductQueryType } from './product.validation';
+
+const canViewInactiveProducts = async (authHeader?: string) => {
+  const token = authHeader?.replace('Bearer ', '').trim();
+  if (!token) return false;
+
+  try {
+    const decoded = verifyToken(token, config.jwt.access_secret!) as JwtPayload;
+    const user = await UserModel.findById(decoded._id)
+      .select('role isActive isDeleted isVerifiedByOTP')
+      .lean();
+
+    if (!user || !user.isActive || user.isDeleted || !user.isVerifiedByOTP) {
+      return false;
+    }
+
+    return (
+      user.role === ROLE.ADMIN ||
+      user.role === ROLE.SUPER_ADMIN ||
+      user.role === ROLE.MODERATOR
+    );
+  } catch {
+    return false;
+  }
+};
 
 // 1. createProduct
 const createProduct = asyncHandler(async (req, res) => {
@@ -17,7 +46,17 @@ const createProduct = asyncHandler(async (req, res) => {
 
 // 2. getAllProducts
 const getAllProducts = asyncHandler(async (req, res) => {
-  const result = await ProductService.getAllProductsFromDB(req.query);
+  const wantsInactive =
+    req.query.includeInactive === 'true' ||
+    Boolean(req.query.includeInactive) === true;
+  const allowInactive = wantsInactive
+    ? await canViewInactiveProducts(req.headers.authorization)
+    : false;
+
+  const result = await ProductService.getAllProductsFromDB({
+    ...req.query,
+    includeInactive: allowInactive ? 'true' : undefined,
+  });
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -29,9 +68,20 @@ const getAllProducts = asyncHandler(async (req, res) => {
 
 // 2.1. Get all products new:
 const getAllProductsNew = asyncHandler(async (req, res) => {
-  const query = req.query as unknown as TGetAllProductQueryType;
+  const rawQuery = (req.validateQuery ??
+    req.query) as unknown as TGetAllProductQueryType;
+  const wantsInactive =
+    rawQuery.includeInactive === true ||
+    String(rawQuery.includeInactive) === 'true';
+  const allowInactive = wantsInactive
+    ? await canViewInactiveProducts(req.headers.authorization)
+    : false;
 
-  const result = await ProductService.getAllProductsFromDBNew(query);
+  const result = await ProductService.getAllProductsFromDBNew({
+    ...rawQuery,
+    includeInactive: allowInactive,
+    isAdminPanel: allowInactive ? rawQuery.isAdminPanel : false,
+  });
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -55,9 +105,14 @@ const getAllActiveProducts = asyncHandler(async (req, res) => {
 
 // 4. getProduct
 const getProduct = asyncHandler(async (req, res) => {
-  const result = await ProductService.getProductBySlugFromDB(
-    encodeURI(getParam(req.params.slug)),
+  const allowInactive = await canViewInactiveProducts(
+    req.headers.authorization,
   );
+  const slug = encodeURI(getParam(req.params.slug));
+
+  const result = allowInactive
+    ? await ProductService.getProductBySlugFromDB(slug)
+    : await ProductService.getActiveProductBySlugFromDB(slug);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -171,6 +226,44 @@ const getProductDetailsForAdmin = asyncHandler(async (req, res) => {
   });
 });
 
+// 9. getTrashProducts (Admin)
+const getTrashProducts = asyncHandler(async (req, res) => {
+  const result = await ProductService.getTrashProductsFromDB(req.query);
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    message: 'Trash products retrieved successfully!',
+    data: result.data,
+    meta: result.meta,
+  });
+});
+
+// 10. restoreProduct (Admin)
+const restoreProduct = asyncHandler(async (req, res) => {
+  const result = await ProductService.restoreProductFromDB(
+    req.params.id as string,
+  );
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    message: 'Product restored successfully!',
+    data: result,
+  });
+});
+
+// 11. forceDeleteProduct (Admin permanent delete)
+const forceDeleteProduct = asyncHandler(async (req, res) => {
+  const result = await ProductService.forceDeleteProductFromDB(
+    req.params.id as string,
+  );
+
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    message: 'Product permanently deleted successfully!',
+    data: result,
+  });
+});
+
 export const ProductController = {
   createProduct,
   getAllProducts,
@@ -186,4 +279,9 @@ export const ProductController = {
   // New Apies:
   getAllProductsNew,
   getProductDetailsForAdmin,
+
+  // Trash & Recovery:
+  getTrashProducts,
+  restoreProduct,
+  forceDeleteProduct,
 };
