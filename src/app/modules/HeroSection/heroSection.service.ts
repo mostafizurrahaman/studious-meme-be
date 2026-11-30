@@ -86,6 +86,7 @@ const getHomeContentFromDB = async (query: Record<string, unknown> = {}) => {
   const categoryLimit = getPositiveLimit(query.categoryLimit);
   const activeProductFilter = {
     isActive: true,
+    isDeleted: { $ne: true },
   };
 
   const [activeBanners, brands, categories, featuredProducts, latestProducts] =

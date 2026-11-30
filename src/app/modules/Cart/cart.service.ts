@@ -24,6 +24,7 @@ const getActiveProductSnapshot = async (productId: string) => {
   const product = await ProductModel.findOne({
     _id: toObjectId(productId),
     isActive: true,
+    isDeleted: { $ne: true },
   })
     .populate({ path: 'brand', match: { isActive: true } })
     .populate({ path: 'category', match: { isActive: true } })

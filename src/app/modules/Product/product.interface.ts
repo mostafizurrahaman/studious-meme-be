@@ -30,6 +30,8 @@ export interface IProduct {
   isFeatured: boolean;
   isNoCOD: boolean;
   isActive: boolean;
+  isDeleted?: boolean;
+  deletedAt?: Date | null;
   createdAt?: Date;
   updatedAt?: Date;
 }

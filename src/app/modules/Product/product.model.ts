@@ -77,6 +77,8 @@ const productSchema = new Schema<IProduct>(
     isFeatured: { type: Boolean, default: false, index: true },
     isNoCOD: { type: Boolean, default: false, index: true },
     isActive: { type: Boolean, default: true },
+    isDeleted: { type: Boolean, default: false, index: true },
+    deletedAt: { type: Date, default: null },
   },
   { timestamps: true, versionKey: false },
 );

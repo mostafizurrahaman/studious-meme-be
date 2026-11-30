@@ -87,6 +87,7 @@ import mongoose from 'mongoose';
 import app from './app';
 import config from './app/config';
 import seedSuperAdmin from './app/seed';
+import { initCronJobs } from './app/cron';
 import colors from 'colors';
 import dns from 'node:dns';
 
@@ -131,6 +132,9 @@ async function main() {
 
     // Seed function
     await seedSuperAdmin();
+
+    // Initialize scheduled background jobs
+    initCronJobs();
 
     // listen app
     server = app.listen(config.port, () => {

@@ -287,43 +287,41 @@ const getProductsQueryValidationSchema = z.object({
       .optional(),
 
     // Include Inactive Products
-    includeInactive: z.coerce
-      .boolean({
-        error: 'includeInactive must be a boolean value.',
-      })
+    includeInactive: z
+      .union([
+        z.boolean(),
+        z.string().transform((val, ctx) => {
+          const normalized = val.trim().toLowerCase();
+          if (normalized === 'true') return true;
+          if (normalized === 'false') return false;
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'includeInactive must be a boolean value.',
+          });
+          return z.NEVER;
+        }),
+      ])
       .optional(),
-    isAdminPanel: z.union(
-      [
-        z
-          .string({
-            error: 'Is Admin Panel should be true or false',
-          })
-          .refine(value => {
-            if (value === 'true') return true;
-            if (value === 'false') return true;
-            return false;
-          })
-          .transform((val, ctx) => {
-            if (val.trim().toLowerCase() === 'true') {
-              return true;
-            }
-            if (val.trim().toLowerCase() === 'false') {
-              return false;
-            }
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              message: 'Invalid boolean value',
-            });
-            return z.NEVER;
-          }),
-        z
-          .boolean({
+    isAdminPanel: z
+      .union(
+        [
+          z
+            .string({
+              error: 'Is Admin Panel should be true or false',
+            })
+            .refine(value => {
+              const normalized = value.trim().toLowerCase();
+              return normalized === 'true' || normalized === 'false';
+            })
+            .transform(val => val.trim().toLowerCase() === 'true'),
+          z.boolean({
             error: 'Admin Panel should be true or false',
-          })
-          .default(false),
-      ],
-      { error: 'Admin Panel should be true or false' },
-    ),
+          }),
+        ],
+        { error: 'Admin Panel should be true or false' },
+      )
+      .optional()
+      .default(false),
   }),
 });
 

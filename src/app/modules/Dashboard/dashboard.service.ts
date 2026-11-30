@@ -12,7 +12,7 @@ const getDashboardOverviewFromDB = async (userRole: string, userId: string) => {
       await Promise.all([
         CategoryModel.countDocuments(),
         BrandModel.countDocuments(),
-        ProductModel.countDocuments(),
+        ProductModel.countDocuments({ isDeleted: { $ne: true } }),
         UserModel.countDocuments({ role: ROLE.USER }),
         OrderModel.countDocuments(),
         Payment.countDocuments(),
