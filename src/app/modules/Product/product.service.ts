@@ -1,11 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import httpStatus from 'http-status';
 import { AppError } from '../../utils';
-import {
-  deleteImageByUrl,
-  R2_FOLDERS,
-  sendImageToR2,
-} from '../../lib';
+import { deleteImageByUrl, R2_FOLDERS, sendImageToR2 } from '../../lib';
 import { ProductModel } from './product.model';
 import { IProduct } from './product.interface';
 import { CategoryModel } from '../Category/category.model';
@@ -378,10 +374,7 @@ const createProductIntoDB = async (
 
   try {
     for (const imageFile of files) {
-      const { secure_url } = await sendImageToR2(
-        imageFile,
-        R2_FOLDERS.PRODUCT,
-      );
+      const { secure_url } = await sendImageToR2(imageFile, R2_FOLDERS.PRODUCT);
       uploadedImages.push(secure_url);
     }
 
@@ -442,9 +435,7 @@ const createProductIntoDB = async (
       brandName: brandDoc.name,
     });
   } catch (error) {
-    await Promise.all(
-      uploadedImages.map(url => deleteImageByUrl(url)),
-    );
+    await Promise.all(uploadedImages.map(url => deleteImageByUrl(url)));
 
     throw error;
   }
@@ -861,7 +852,6 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
     },
   });
 
-  // সর্টিং ইমপ্লিমেন্টেশন
   const sortValue = getString(sort);
   // eslint-disable-next-line no-useless-assignment
   let sortStage: Record<string, any> = {};
@@ -1291,7 +1281,7 @@ const getActiveProductBySlugFromDB = async (slug: string) => {
   // if (!doc || !doc.brand || !doc.category)
   //   throw new AppError(httpStatus.NOT_FOUND, 'Product not found!');
 
-  if (!doc )throw new AppError(httpStatus.NOT_FOUND, 'Product not found!');
+  if (!doc) throw new AppError(httpStatus.NOT_FOUND, 'Product not found!');
 
   return doc;
 };
@@ -1318,10 +1308,7 @@ const updateProductIntoDB = async (
 
   try {
     for (const imageFile of files) {
-      const { secure_url } = await sendImageToR2(
-        imageFile,
-        R2_FOLDERS.PRODUCT,
-      );
+      const { secure_url } = await sendImageToR2(imageFile, R2_FOLDERS.PRODUCT);
       uploadedImages.push(secure_url);
     }
 
@@ -1427,9 +1414,7 @@ const updateProductIntoDB = async (
     );
 
     if (!updated) {
-      await Promise.all(
-        uploadedImages.map(url => deleteImageByUrl(url)),
-      );
+      await Promise.all(uploadedImages.map(url => deleteImageByUrl(url)));
       throw new AppError(httpStatus.NOT_FOUND, 'Product not found!');
     }
 
@@ -1438,16 +1423,12 @@ const updateProductIntoDB = async (
     );
 
     if (removedImages.length > 0) {
-      await Promise.allSettled(
-        removedImages.map(url => deleteImageByUrl(url)),
-      );
+      await Promise.allSettled(removedImages.map(url => deleteImageByUrl(url)));
     }
 
     return updated;
   } catch (error) {
-    await Promise.all(
-      uploadedImages.map(url => deleteImageByUrl(url)),
-    );
+    await Promise.all(uploadedImages.map(url => deleteImageByUrl(url)));
 
     throw error;
   }
@@ -1869,16 +1850,11 @@ const forceDeleteProductFromDB = async (id: string) => {
   });
 
   if (!product) {
-    throw new AppError(
-      httpStatus.NOT_FOUND,
-      'Product not found in trash!',
-    );
+    throw new AppError(httpStatus.NOT_FOUND, 'Product not found in trash!');
   }
 
   if (product.images && product.images.length > 0) {
-    await Promise.allSettled(
-      product.images.map(url => deleteImageByUrl(url)),
-    );
+    await Promise.allSettled(product.images.map(url => deleteImageByUrl(url)));
   }
 
   return product;
@@ -2029,15 +2005,15 @@ const searchProducts = async (searchTerm: string, limit = 10) => {
           },
 
           {
-              text: {
-                query: terms,
-                path: 'sku',
-                score: {
-                  boost: {
-                    value: 1,
-                  },
+            text: {
+              query: terms,
+              path: 'sku',
+              score: {
+                boost: {
+                  value: 1,
                 },
               },
+            },
           },
 
           // 8. Description
