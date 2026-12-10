@@ -1,3 +1,4 @@
+import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { Application, Request, Response } from 'express';
@@ -100,6 +101,9 @@ app.use(
 );
 
 // (3)
+// response compression
+app.use(compression());
+
 // response time logger
 app.use(responseTimeLogger);
 
