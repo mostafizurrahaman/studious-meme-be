@@ -458,7 +458,10 @@ const getAllProductsFromDB = async (query: Record<string, unknown>) => {
   if (fields) {
     productsQuery = productsQuery.select(fields);
   } else {
-    productsQuery = productsQuery.populate('brand').populate('category');
+    productsQuery = productsQuery
+      .select('-description -features')
+      .populate('brand', 'name slug image isActive')
+      .populate('category', 'name slug image isActive');
   }
 
   const [data, total] = await Promise.all([
@@ -695,10 +698,96 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
 
   const brandTexts = filterBrands.filter(v => !mongoose.isValidObjectId(v));
 
+  const emptyResult = () => ({
+    data: [],
+    meta: {
+      page: currentPage,
+      limit: currentLimit,
+      total: 0,
+      totalPages: 1,
+    },
+  });
+
+  // Resolve category/brand slugs & tag regex against small lookup collections
+  // in parallel so we can $match directly on indexed Product fields before $lookup.
+  const needsCategorySlugLookup =
+    Boolean(filterCategory) &&
+    isSlug(filterCategory) &&
+    !mongoose.isValidObjectId(filterCategory);
+  const needsBrandTextLookup = brandTexts.length > 0;
+  const needsTagCategoryLookup =
+    tagValue === 'industrial' || tagValue === 'home';
+
+  const [categoryBySlugDoc, matchedBrandDocs, matchedTagCategoryDocs] =
+    await Promise.all([
+      needsCategorySlugLookup
+        ? CategoryModel.findOne({ slug: encodeURI(filterCategory) })
+            .select('_id')
+            .lean()
+        : Promise.resolve(null),
+      needsBrandTextLookup
+        ? BrandModel.find({
+            $or: [
+              { slug: { $in: brandTexts } },
+              { name: { $in: brandTexts } },
+            ],
+          })
+            .select('_id')
+            .lean()
+        : Promise.resolve([]),
+      needsTagCategoryLookup
+        ? CategoryModel.find({
+            name: {
+              $regex:
+                tagValue === 'industrial'
+                  ? /tool|machine|industrial|welding|cutting/i
+                  : /home|fan|cleaning|cooler/i,
+            },
+          })
+            .select('_id')
+            .lean()
+        : Promise.resolve([]),
+    ]);
+
   if (filterCategory && mongoose.isValidObjectId(filterCategory)) {
     pipeline.push({
       $match: {
         category: new Types.ObjectId(filterCategory),
+      },
+    });
+  } else if (needsCategorySlugLookup) {
+    if (!categoryBySlugDoc) {
+      return emptyResult();
+    }
+    pipeline.push({
+      $match: {
+        category: categoryBySlugDoc._id,
+      },
+    });
+  }
+
+  if (filterBrands.length > 0) {
+    const resolvedBrandIds = [
+      ...brandIds,
+      ...matchedBrandDocs.map(doc => doc._id),
+    ];
+    if (resolvedBrandIds.length === 0) {
+      return emptyResult();
+    }
+    pipeline.push({
+      $match: {
+        brand: { $in: resolvedBrandIds },
+      },
+    });
+  }
+
+  if (needsTagCategoryLookup) {
+    if (matchedTagCategoryDocs.length === 0) {
+      return emptyResult();
+    }
+    pipeline.push({
+      $match: {
+        category: { $in: matchedTagCategoryDocs.map(doc => doc._id) },
       },
     });
   }
@@ -779,79 +868,6 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
     });
   }
 
-  // Lookup Category Details
-  pipeline.push({
-    $lookup: {
-      from: 'categories',
-      let: {
-        categoryId: '$category',
-        productSubCategorySlug: '$subCategorySlug',
-      },
-      as: 'categoryDetails',
-      pipeline: [
-        {
-          $match: {
-            $expr: {
-              $eq: ['$_id', '$$categoryId'],
-            },
-          },
-        },
-        {
-          $project: {
-            name: 1,
-            image: 1,
-            slug: 1,
-            accent: 1,
-            description: 1,
-            metaTitle: 1,
-            metaDescription: 1,
-            isActive: 1,
-            subCategories: {
-              $filter: {
-                input: '$subCategories',
-                as: 'subCategory',
-                cond: {
-                  $eq: ['$$subCategory.slug', '$$productSubCategorySlug'],
-                },
-              },
-            },
-          },
-        },
-      ],
-    },
-  });
-
-  // Lookup Brand Details
-  pipeline.push({
-    $lookup: {
-      from: 'brands',
-      localField: 'brand',
-      foreignField: '_id',
-      as: 'brandDetails',
-    },
-  });
-
-  pipeline.push({
-    $unwind: {
-      path: '$categoryDetails',
-      preserveNullAndEmptyArrays: true,
-    },
-  });
-
-  pipeline.push({
-    $unwind: {
-      path: '$categoryDetails.subCategories',
-      preserveNullAndEmptyArrays: true,
-    },
-  });
-
-  pipeline.push({
-    $unwind: {
-      path: '$brandDetails',
-      preserveNullAndEmptyArrays: true,
-    },
-  });
-
   const sortValue = getString(sort);
   // eslint-disable-next-line no-useless-assignment
   let sortStage: Record<string, any> = {};
@@ -874,165 +890,145 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
     $sort: sortStage,
   });
 
-  pipeline.push({
-    $addFields: {
-      categoryId: { $ifNull: ['$categoryDetails._id', null] },
-      categoryName: { $ifNull: ['$categoryDetails.name', null] },
-      categorySlug: { $ifNull: ['$categoryDetails.slug', null] },
-      categoryImage: { $ifNull: ['$categoryDetails.image', null] },
-      // categoryDescription: {
-      //   $ifNull: ['$categoryDetails.description', null],
-      // },
-      // categoryMetaTitle: {
-      //   $ifNull: ['$categoryDetails.metaTitle', null],
-      // },
-      // categoryMetaDescription: {
-      //   $ifNull: ['$categoryDetails.metaDescription', null],
-      // },
-      isCategoryActive: {
-        $ifNull: ['$categoryDetails.isActive', false],
-      },
-      categoryAccent: {
-        $ifNull: ['$categoryDetails.accent', null],
-      },
-
-      subCategoryName: {
-        $ifNull: ['$categoryDetails.subCategories.name', null],
-      },
-      subCategoryImage: {
-        $ifNull: ['$categoryDetails.subCategories.image', null],
-      },
-      subCategorySlug: {
-        $ifNull: ['$categoryDetails.subCategories.slug', null],
-      },
-      // subCategoryDescription: {
-      //   $ifNull: ['$categoryDetails.subCategories.description', null],
-      // },
-      // subCategoryMetaTitle: {
-      //   $ifNull: ['$categoryDetails.subCategories.metaTitle', null],
-      // },
-      // subCategoryMetaDescription: {
-      //   $ifNull: ['$categoryDetails.subCategories.metaDescription', null],
-      // },
-      isSubCategoryActive: {
-        $cond: {
-          if: { $eq: [{ $ifNull: ['$subCategorySlug', null] }, null] },
-          then: true,
-          else: { $ifNull: ['$categoryDetails.subCategories.isActive', false] },
-        },
-      },
-      subCategoryAccent: {
-        $ifNull: ['$categoryDetails.subCategories.accent', null],
-      },
-
-      brandId: { $ifNull: ['$brandDetails._id', null] },
-      brandName: { $ifNull: ['$brandDetails.name', null] },
-      brandImage: { $ifNull: ['$brandDetails.image', null] },
-      brandSlug: { $ifNull: ['$brandDetails.slug', null] },
-      // brandDescription: { $ifNull: ['$brandDetails.description', null] },
-      isBrandActive: { $ifNull: ['$brandDetails.isActive', false] },
-
-      // ?? --------------- Customer Name: --------------
-      metaTitle: { $ifNull: ['$metaTitle', null] },
-      metaDescription: { $ifNull: ['$metaDescription', null] },
+  // Run $lookup, $unwind, and $project ONLY on the paginated slice inside $facet.data
+  const postPaginationStages: PipelineStage.FacetPipelineStage[] = [
+    {
+      $skip: skip,
     },
-  });
-
-  // Filter Category Slug
-  if (
-    filterCategory &&
-    isSlug(filterCategory) &&
-    !mongoose.isValidObjectId(filterCategory)
-  ) {
-    pipeline.push({
-      $match: {
-        categorySlug: encodeURI(filterCategory),
-      },
-    });
-  }
-
-  // Filter Brand References
-  const brandFilter: PipelineStage.Match['$match'] = {
-    $or: [],
-  };
-
-  if (brandIds.length > 0) {
-    brandFilter.$or!.push({
-      brand: {
-        $in: brandIds,
-      },
-    });
-  }
-
-  if (brandTexts.length > 0) {
-    brandFilter.$or!.push(
-      {
-        brandSlug: {
-          $in: brandTexts,
-        },
-      },
-      {
-        brandName: {
-          $in: brandTexts,
-        },
-      },
-    );
-  }
-
-  if (brandFilter.$or!.length > 0) {
-    pipeline.push({
-      $match: brandFilter,
-    });
-  }
-
-  if (tagValue === 'industrial' || tagValue === 'home') {
-    const pattern =
-      tagValue === 'industrial'
-        ? /tool|machine|industrial|welding|cutting/i
-        : /home|fan|cleaning|cooler/i;
-    pipeline.push({
-      $match: {
-        categoryName: { $regex: pattern },
-      },
-    });
-  }
-
-  // if (!shouldIncludeInactive) {
-  //   pipeline.push({
-  //     $match: {
-  //       isSubCategoryActive: true,
-  //       isCategoryActive: true,
-  //       isActive: true,
-  //       isBrandActive: true,
-  //     },
-  //   });
-  // }
-
-  pipeline.push({
-    $addFields: {
-      brand: '$brandDetails',
-      category: '$categoryDetails',
+    {
+      $limit: currentLimit,
     },
-  });
-
-  pipeline.push({
-    $project: {
-      description: 0,
-      features: 0,
-      brandDetails: 0,
-      categoryDetails: 0,
-      'brand.description': 0,
-      'category.description': 0,
-      'category.metaTitle': 0,
-      'category.metaDescription': 0,
-      'category.subCategories.description': 0,
-      'category.subCategories.metaTitle': 0,
-      'category.subCategories.metaDescription': 0,
+    {
+      $lookup: {
+        from: 'categories',
+        let: {
+          categoryId: '$category',
+          productSubCategorySlug: '$subCategorySlug',
+        },
+        as: 'categoryDetails',
+        pipeline: [
+          {
+            $match: {
+              $expr: {
+                $eq: ['$_id', '$$categoryId'],
+              },
+            },
+          },
+          {
+            $project: {
+              name: 1,
+              image: 1,
+              slug: 1,
+              accent: 1,
+              description: 1,
+              metaTitle: 1,
+              metaDescription: 1,
+              isActive: 1,
+              subCategories: {
+                $filter: {
+                  input: '$subCategories',
+                  as: 'subCategory',
+                  cond: {
+                    $eq: ['$$subCategory.slug', '$$productSubCategorySlug'],
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
     },
-  });
+    {
+      $lookup: {
+        from: 'brands',
+        localField: 'brand',
+        foreignField: '_id',
+        as: 'brandDetails',
+      },
+    },
+    {
+      $unwind: {
+        path: '$categoryDetails',
+        preserveNullAndEmptyArrays: true,
+      },
+    },
+    {
+      $unwind: {
+        path: '$categoryDetails.subCategories',
+        preserveNullAndEmptyArrays: true,
+      },
+    },
+    {
+      $unwind: {
+        path: '$brandDetails',
+        preserveNullAndEmptyArrays: true,
+      },
+    },
+    {
+      $addFields: {
+        categoryId: { $ifNull: ['$categoryDetails._id', null] },
+        categoryName: { $ifNull: ['$categoryDetails.name', null] },
+        categorySlug: { $ifNull: ['$categoryDetails.slug', null] },
+        categoryImage: { $ifNull: ['$categoryDetails.image', null] },
+        isCategoryActive: {
+          $ifNull: ['$categoryDetails.isActive', false],
+        },
+        categoryAccent: {
+          $ifNull: ['$categoryDetails.accent', null],
+        },
+        subCategoryName: {
+          $ifNull: ['$categoryDetails.subCategories.name', null],
+        },
+        subCategoryImage: {
+          $ifNull: ['$categoryDetails.subCategories.image', null],
+        },
+        subCategorySlug: {
+          $ifNull: ['$categoryDetails.subCategories.slug', null],
+        },
+        isSubCategoryActive: {
+          $cond: {
+            if: { $eq: [{ $ifNull: ['$subCategorySlug', null] }, null] },
+            then: true,
+            else: { $ifNull: ['$categoryDetails.subCategories.isActive', false] },
+          },
+        },
+        subCategoryAccent: {
+          $ifNull: ['$categoryDetails.subCategories.accent', null],
+        },
+        brandId: { $ifNull: ['$brandDetails._id', null] },
+        brandName: { $ifNull: ['$brandDetails.name', null] },
+        brandImage: { $ifNull: ['$brandDetails.image', null] },
+        brandSlug: { $ifNull: ['$brandDetails.slug', null] },
+        isBrandActive: { $ifNull: ['$brandDetails.isActive', false] },
+        metaTitle: { $ifNull: ['$metaTitle', null] },
+        metaDescription: { $ifNull: ['$metaDescription', null] },
+      },
+    },
+    {
+      $addFields: {
+        brand: '$brandDetails',
+        category: '$categoryDetails',
+      },
+    },
+    {
+      $project: {
+        description: 0,
+        features: 0,
+        brandDetails: 0,
+        categoryDetails: 0,
+        'brand.description': 0,
+        'category.description': 0,
+        'category.metaTitle': 0,
+        'category.metaDescription': 0,
+        'category.subCategories.description': 0,
+        'category.subCategories.metaTitle': 0,
+        'category.subCategories.metaDescription': 0,
+      },
+    },
+  ];
 
   if (isFromAdminPanel) {
-    pipeline.push({
+    postPaginationStages.push({
       $project: {
         metaTitle: 0,
         metaDescription: 0,
@@ -1045,14 +1041,7 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
   // Facet pagination stage
   pipeline.push({
     $facet: {
-      data: [
-        {
-          $skip: skip,
-        },
-        {
-          $limit: currentLimit,
-        },
-      ],
+      data: postPaginationStages,
       meta: [
         {
           $count: 'total',
