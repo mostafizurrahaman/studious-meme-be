@@ -556,6 +556,10 @@ const getAllSubCategories = async (query: TGetAllSubCategoriesQueryType) => {
 const getSubCategoryBySlug = async (slug: string) => {
   const pipeline: PipelineStage[] = [];
 
+  // Narrow to the one category containing this sub-category before unwinding
+  // (uses the subCategories.slug index instead of unwinding every category).
+  pipeline.push({ $match: { 'subCategories.slug': encodeURI(slug) } });
+
   pipeline.push({
     $unwind: {
       path: '$subCategories',

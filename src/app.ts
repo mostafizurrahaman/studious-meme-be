@@ -122,7 +122,9 @@ app.use(
 app.use(cookieParser());
 
 // logger
-app.use(morgan('dev'));
+if (!isProduction) {
+  app.use(morgan('dev'));
+}
 
 // json parser
 app.use(express.json({ limit: '10mb' }));

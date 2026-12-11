@@ -1038,22 +1038,34 @@ const getAllProductsFromDBNew = async (query: TGetAllProductQueryType) => {
     });
   }
 
-  // Facet pagination stage
-  pipeline.push({
-    $facet: {
-      data: postPaginationStages,
-      meta: [
-        {
-          $count: 'total',
+  let data: any[];
+  let total: number;
+
+  if (searchTermValue) {
+    // Atlas $search path: keep the single-pass $facet (search must run first).
+    const result = await ProductModel.aggregate([
+      ...pipeline,
+      {
+        $facet: {
+          data: postPaginationStages,
+          meta: [{ $count: 'total' }],
         },
-      ],
-    },
-  });
-
-  const result = await ProductModel.aggregate(pipeline);
-
-  const data = result?.[0]?.data;
-  const total = result?.[0]?.meta?.[0]?.total || 0;
+      },
+    ]);
+    data = result?.[0]?.data;
+    total = result?.[0]?.meta?.[0]?.total || 0;
+  } else {
+    // Non-search path: run the page query and the count query separately.
+    // $facet forces every matched full document through memory just to count;
+    // a separate $count (no sort, no lookups) can use the indexes instead.
+    const countPipeline: PipelineStage[] = pipeline.slice(0, -1); // drop $sort
+    const [pageData, countResult] = await Promise.all([
+      ProductModel.aggregate([...pipeline, ...(postPaginationStages as PipelineStage[])]),
+      ProductModel.aggregate([...countPipeline, { $count: 'total' }]),
+    ]);
+    data = pageData;
+    total = countResult?.[0]?.total || 0;
+  }
 
   const totalPages = Math.ceil(total / currentLimit) || 1;
 
