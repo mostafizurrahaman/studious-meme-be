@@ -1,4 +1,4 @@
-import bcrypt from 'bcryptjs';
+import bcrypt from 'bcrypt';
 import { Aggregate, model, Query, Schema } from 'mongoose';
 import config from '../../config';
 import { defaultUserImage, ROLE } from './user.constant';
