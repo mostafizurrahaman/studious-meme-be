@@ -100,6 +100,16 @@ app.use(
   }),
 );
 
+// Keep the API subdomain out of search engines.
+app.use((_req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  next();
+});
+
+app.get('/robots.txt', (_req, res) => {
+  res.type('text/plain').send('User-agent: *\nDisallow: /\n');
+});
+
 // (3)
 // response compression
 app.use(compression());
