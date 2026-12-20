@@ -45,6 +45,15 @@ export interface IOrderCustomerInfo {
   note?: string;
 }
 
+export interface IOrderTrackingData {
+  gaClientId?: string;
+  fbp?: string;
+  fbc?: string;
+  clientIp?: string;
+  userAgent?: string;
+  eventSourceUrl?: string;
+}
+
 export interface IOrder extends Document {
   orderId: string;
   user: Types.ObjectId;
@@ -71,6 +80,8 @@ export interface IOrder extends Document {
   invoiceId?: string;
   transactionId?: string;
   gatewayUrl?: string;
+  trackingData?: IOrderTrackingData;
+  purchaseTrackedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }

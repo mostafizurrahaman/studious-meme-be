@@ -3,6 +3,7 @@ import {
   IOrder,
   IOrderCustomerInfo,
   IOrderItemSnapshot,
+  IOrderTrackingData,
 } from './order.interface';
 import { SHIPPING_ZONE } from './order.constants';
 
@@ -33,6 +34,18 @@ const orderCustomerSchema = new Schema<IOrderCustomerInfo>(
     address: { type: String, required: true },
     city: { type: String, required: true },
     note: { type: String },
+  },
+  { _id: false },
+);
+
+const orderTrackingSchema = new Schema<IOrderTrackingData>(
+  {
+    gaClientId: { type: String },
+    fbp: { type: String },
+    fbc: { type: String },
+    clientIp: { type: String },
+    userAgent: { type: String },
+    eventSourceUrl: { type: String },
   },
   { _id: false },
 );
@@ -100,6 +113,9 @@ const orderSchema = new Schema<IOrder>(
     invoiceId: { type: String, unique: true, sparse: true },
     transactionId: { type: String },
     gatewayUrl: { type: String },
+    trackingData: { type: orderTrackingSchema },
+    // Set atomically when the server-side Purchase event is claimed (fire once)
+    purchaseTrackedAt: { type: Date },
   },
   { timestamps: true, versionKey: false },
 );

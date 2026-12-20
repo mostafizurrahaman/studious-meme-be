@@ -5,6 +5,11 @@ import { defaultUserImage, ROLE } from './user.constant';
 import { IUser, IUserModel } from './user.interface';
 import { AppError } from '../../utils';
 import httpStatus from 'http-status';
+import {
+  identifierFilter,
+  normalizeEmail,
+  normalizePhone,
+} from './user.identifier';
 
 const userSchema = new Schema<IUser, IUserModel>(
   {
@@ -13,9 +18,18 @@ const userSchema = new Schema<IUser, IUserModel>(
       required: [true, 'Name is required!'],
     },
 
+    // Mandatory for normal users (checked on creation), unique when present.
+    // Staff accounts created by admins may not have one.
     phone: {
       type: String,
-      default: 'N/A',
+      trim: true,
+      set: (v: string) => normalizePhone(v),
+      required: [
+        function (this: IUser) {
+          return this.isNew && this.role === ROLE.USER;
+        },
+        'Phone number is required!',
+      ],
     },
 
     dob: {
@@ -28,10 +42,12 @@ const userSchema = new Schema<IUser, IUserModel>(
       default: defaultUserImage,
     },
 
+    // Optional for normal users, unique when present (see partial index below).
     email: {
       type: String,
-      required: [true, 'Email is required!'],
-      unique: [true, 'This email is already used!'],
+      trim: true,
+      lowercase: true,
+      set: (v: string) => normalizeEmail(v),
     },
 
     password: {
@@ -88,6 +104,24 @@ const userSchema = new Schema<IUser, IUserModel>(
 userSchema.index(
   { role: 1, createdAt: -1 },
   { name: 'user_role_createdAt_idx' },
+);
+
+// Unique only when the field is an actual string, so many users may have no email/phone.
+userSchema.index(
+  { phone: 1 },
+  {
+    name: 'user_phone_unique_idx',
+    unique: true,
+    partialFilterExpression: { phone: { $type: 'string' } },
+  },
+);
+userSchema.index(
+  { email: 1 },
+  {
+    name: 'user_email_unique_idx',
+    unique: true,
+    partialFilterExpression: { email: { $type: 'string' } },
+  },
 );
 
 // Custom hooks/methods
@@ -166,6 +200,19 @@ userSchema.statics.isUserExistsByEmailWithPassword = async function (
   email: string,
 ): Promise<IUser | null> {
   return await UserModel.findOne({ email }).select('+password +otp +otpExpiry +lastOtpSent');
+};
+
+// isUserExistsByIdentifierWithPassword (identifier = phone or email)
+userSchema.statics.isUserExistsByIdentifierWithPassword = async function (
+  identifier: string,
+): Promise<IUser | null> {
+  const filter = identifierFilter(identifier);
+  const [value] = Object.values(filter);
+  if (!value) return null;
+
+  return await UserModel.findOne(filter).select(
+    '+password +otp +otpExpiry +lastOtpSent',
+  );
 };
 
 // isPasswordMatched

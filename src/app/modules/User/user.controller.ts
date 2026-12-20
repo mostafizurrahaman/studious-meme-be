@@ -18,15 +18,15 @@ const createUser = asyncHandler(async (req, res) => {
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
-    message: `OTP sent successfully, verify your account in ${OTP_EXPIRY_MINUTES} minutes!`,
+    message: `OTP sent to your phone number${req.body.email ? ' and email' : ''}, verify your account in ${OTP_EXPIRY_MINUTES} minutes!`,
     data: result,
   });
 });
 
 // 2. sendSignupOtpAgain
 const sendSignupOtpAgain = asyncHandler(async (req, res) => {
-  const userEmail = req.body.userEmail;
-  const result = await UserService.sendSignupOtpAgainIntoDB(userEmail);
+  const identifier = req.body.identifier ?? req.body.userEmail;
+  const result = await UserService.sendSignupOtpAgainIntoDB(identifier);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
@@ -37,9 +37,9 @@ const sendSignupOtpAgain = asyncHandler(async (req, res) => {
 
 // 3. verifySignupOtp
 const verifySignupOtp = asyncHandler(async (req, res) => {
-  const userEmail = req.body.userEmail;
+  const identifier = req.body.identifier ?? req.body.userEmail;
   const otp = req.body.otp;
-  const result = await UserService.verifySignupOtpIntoDB(userEmail, otp);
+  const result = await UserService.verifySignupOtpIntoDB(identifier, otp);
 
   sendResponse(res, {
     statusCode: httpStatus.CREATED,
@@ -50,7 +50,10 @@ const verifySignupOtp = asyncHandler(async (req, res) => {
 
 // 4. signin
 const signin = asyncHandler(async (req, res) => {
-  const result = await UserService.signinIntoDB(req.body);
+  const result = await UserService.signinIntoDB({
+    identifier: req.body.identifier ?? req.body.email,
+    password: req.body.password,
+  });
 
   // Audit log for Admin and Super Admin login
   try {
@@ -70,7 +73,10 @@ const signin = asyncHandler(async (req, res) => {
         void AuditLogService.recordAuditLog({
           user: decoded._id,
           userName: decoded.name || 'Admin User',
-          userEmail: decoded.email || req.body.email,
+          userEmail:
+            decoded.email ||
+            (req.body.identifier ?? req.body.email) ||
+            'unknown@admin.com',
           userRole: decoded.role,
           userImage: decoded.image,
           action: 'LOGIN',
@@ -132,13 +138,13 @@ const changePassword = asyncHandler(async (req, res) => {
 
 // 8. forgotPassword
 const forgotPassword = asyncHandler(async (req, res) => {
-  const email = req.body.email;
-  const result = await UserService.forgotPassword(email);
+  const identifier = req.body.identifier ?? req.body.email;
+  const result = await UserService.forgotPassword(identifier);
 
   sendResponse(res, {
     statusCode: httpStatus.OK,
     message:
-      'OTP sent to your email. Please check your spam or junk folder too!',
+      'OTP sent to your phone (and email, if you added one). Please check your spam or junk folder too!',
     data: result,
   });
 });

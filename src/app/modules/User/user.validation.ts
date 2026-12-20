@@ -1,8 +1,57 @@
 import { z } from 'zod';
+import {
+  isEmailIdentifier,
+  isValidBdPhone,
+  normalizeEmail,
+  normalizePhone,
+} from './user.identifier';
 
 // Reusable validators
 export const zodEnumFromObject = <T extends Record<string, string>>(obj: T) =>
   z.enum([...Object.values(obj)] as [string, ...string[]]);
+
+
+// Bangladesh phone: accepts 01XXXXXXXXX / +8801XXXXXXXXX / 8801XXXXXXXXX, normalized to 01XXXXXXXXX
+const bdPhoneSchema = (label = 'Phone number') =>
+  z
+    .string({ error: `${label} is required!` })
+    .trim()
+    .transform((v) => normalizePhone(v) ?? '')
+    .refine((v) => isValidBdPhone(v), {
+      message: 'Please enter a valid Bangladesh phone number (e.g. 01XXXXXXXXX).',
+    });
+
+// Optional email: empty string / missing means "not provided"
+const optionalEmailSchema = z
+  .string()
+  .trim()
+  .optional()
+  .transform((v) => normalizeEmail(v))
+  .refine((v) => v === undefined || z.string().email().safeParse(v).success, {
+    message: 'Invalid email format!',
+  });
+
+// identifier = phone OR email (normalized)
+const identifierSchema = z
+  .string({ error: 'Phone number or email is required!' })
+  .trim()
+  .min(1, { message: 'Phone number or email is required!' })
+  .transform((v) =>
+    isEmailIdentifier(v) ? (normalizeEmail(v) ?? '') : (normalizePhone(v) ?? ''),
+  )
+  .refine(
+    (v) =>
+      isEmailIdentifier(v)
+        ? z.string().email().safeParse(v).success
+        : isValidBdPhone(v),
+    { message: 'Enter a valid Bangladesh phone number or email!' },
+  );
+
+// Bodies accept the new `identifier` key or a legacy key (email / userEmail); controllers read identifier ?? legacy.
+const MISSING_IDENTIFIER = {
+  message: 'Phone number or email is required!',
+  path: ['identifier'],
+};
 
 const passwordSchema = (label: string) =>
   z
@@ -20,21 +69,11 @@ const createUserSchema = z.object({
         .trim()
         .min(3, { message: 'Name must be at least 3 characters long!' }),
 
-      // phone: z
-      //   .string({ error: 'Phone number is required!' })
-      //   .trim()
-      //   .regex(/^[0-9+]+$/, { message: 'Invalid phone number format!' })
-      //   .min(10, { message: 'Phone number must be at least 10 digits!' }),
+      // Phone is mandatory and must be unique (uniqueness enforced in the service + DB index)
+      phone: bdPhoneSchema('Phone number'),
 
-      email: z
-        .string({ error: 'Email is required!' })
-        .trim()
-        .email({ message: 'Invalid email format!' }) // Ensure it's a valid email
-        .transform((email) => email.toLowerCase()) // Convert email to lowercase
-        .refine((email) => email !== '', { message: 'Email is required!' }) // Check that email is not empty
-        .refine((value) => typeof value === 'string', {
-          message: 'Email must be string!', // Check that email is string
-        }),
+      // Email is optional; when given it must be valid (and unique)
+      email: optionalEmailSchema,
 
       password: passwordSchema('Password'),
     })
@@ -43,54 +82,39 @@ const createUserSchema = z.object({
 
 // 2. sendSignupOtpAgainSchema
 const sendSignupOtpAgainSchema = z.object({
-  body: z.object({
-    userEmail: z
-      .string({ error: 'Email is required!' })
-      .trim()
-      .email({ message: 'Invalid email format!' }) // Ensure it's a valid email
-      .transform((email) => email.toLowerCase()) // Convert email to lowercase
-      .refine((email) => email !== '', { message: 'Email is required!' }) // Check that email is not empty
-      .refine((value) => typeof value === 'string', {
-        message: 'Email must be string!', // Check that email is string
-      }),
-  }),
+  body: z
+    .object({
+      identifier: identifierSchema.optional(),
+      userEmail: identifierSchema.optional(), // legacy
+    })
+    .refine((b) => b.identifier || b.userEmail, MISSING_IDENTIFIER),
 });
 
 // 3. verifySignupOtpSchema
 const verifySignupOtpSchema = z.object({
-  body: z.object({
-    userEmail: z
-      .string({ error: 'Email is required!' })
-      .trim()
-      .email({ message: 'Invalid email format!' }) // Ensure it's a valid email
-      .transform((email) => email.toLowerCase()) // Convert email to lowercase
-      .refine((email) => email !== '', { message: 'Email is required!' }) // Check that email is not empty
-      .refine((value) => typeof value === 'string', {
-        message: 'Email must be string!', // Check that email is string
-      }),
+  body: z
+    .object({
+      identifier: identifierSchema.optional(),
+      userEmail: identifierSchema.optional(), // legacy
 
-    otp: z
-      .string({ error: 'OTP is required!' })
-      .trim()
-      .regex(/^\d{6}$/, { message: 'OTP must be exactly 6 digits!' }),
-  }),
+      otp: z
+        .string({ error: 'OTP is required!' })
+        .trim()
+        .regex(/^\d{6}$/, { message: 'OTP must be exactly 6 digits!' }),
+    })
+    .refine((b) => b.identifier || b.userEmail, MISSING_IDENTIFIER),
 });
 
-// 4. signinSchema
+// 4. signinSchema (phone or email + password)
 const signinSchema = z.object({
-  body: z.object({
-    email: z
-      .string({ error: 'Email is required!' })
-      .trim()
-      .email({ message: 'Invalid email format!' }) // Ensure it's a valid email
-      .transform((email) => email.toLowerCase()) // Convert email to lowercase
-      .refine((email) => email !== '', { message: 'Email is required!' }) // Check that email is not empty
-      .refine((value) => typeof value === 'string', {
-        message: 'Email must be string!', // Check that email is string
-      }),
+  body: z
+    .object({
+      identifier: identifierSchema.optional(),
+      email: identifierSchema.optional(), // legacy
 
-    password: passwordSchema('Password'),
-  }),
+      password: passwordSchema('Password'),
+    })
+    .refine((b) => b.identifier || b.email, MISSING_IDENTIFIER),
 });
 
 // 5. updateProfileDataSchema
@@ -101,11 +125,7 @@ const updateProfileDataSchema = z.object({
       .trim()
       .min(3, { message: 'Name must be at least 3 characters long!' }),
 
-    phone: z
-      .string({ error: 'Phone number is required!' })
-      .trim()
-      .regex(/^[0-9+]+$/, { message: 'Invalid phone number format!' })
-      .min(10, { message: 'Phone number must be at least 10 digits!' }),
+    phone: bdPhoneSchema('Phone number'),
 
     // Validates if the string is a valid ISO 8601 date format
     dob: z
@@ -126,17 +146,12 @@ const changePasswordSchema = z.object({
 
 // 7. forgotPasswordSchema
 const forgotPasswordSchema = z.object({
-  body: z.object({
-    email: z
-      .string({ error: 'Email is required!' })
-      .trim()
-      .email({ message: 'Invalid email format!' }) // Ensure it's a valid email
-      .transform((email) => email.toLowerCase()) // Convert email to lowercase
-      .refine((email) => email !== '', { message: 'Email is required!' }) // Check that email is not empty
-      .refine((value) => typeof value === 'string', {
-        message: 'Email must be string!', // Check that email is string
-      }),
-  }),
+  body: z
+    .object({
+      identifier: identifierSchema.optional(),
+      email: identifierSchema.optional(), // legacy
+    })
+    .refine((b) => b.identifier || b.email, MISSING_IDENTIFIER),
 });
 
 // 8. sendForgotPasswordOtpAgainSchema
@@ -179,17 +194,8 @@ const getNewAccessTokenSchema = z.object({
 const deactivateUserAccountSchema = z.object({
   body: z
     .object({
-      email: z
-        .string({ error: 'Email is required!' })
-        .trim()
-        .email('Invalid email format!')
-        .transform((email) => email.toLowerCase())
-        .refine((email) => email !== '', {
-          message: 'Email is required!',
-        })
-        .refine((value) => typeof value === 'string', {
-          message: 'Email must be string!',
-        }),
+      // optional now: users who signed up with a phone only have no email
+      email: optionalEmailSchema,
 
       password: passwordSchema('Password'),
 
