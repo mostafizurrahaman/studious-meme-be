@@ -1,4 +1,4 @@
-import z, { date } from 'zod';
+import z from 'zod';
 import httpStatus from 'http-status';
 import config from '../../config';
 import {
@@ -10,7 +10,12 @@ import {
   sendImageToR2,
   verifyToken,
 } from '../../lib';
-import { AppError, sendOtpEmail } from '../../utils';
+import { AppError, sendOtpEmail, sendOtpSms } from '../../utils';
+import {
+  identifierFilter,
+  normalizeEmail,
+  normalizePhone,
+} from './user.identifier';
 import { IUser } from './user.interface';
 import UserModel from './user.model';
 import {
@@ -24,82 +29,212 @@ import jwt, { JwtPayload, SignOptions } from 'jsonwebtoken';
 import { MulterFile } from '../../lib/upload';
 import { PipelineStage } from 'mongoose';
 
-// 1. createUserIntoDB
-const createUserIntoDB = async (payload: IUser) => {
-  const normalizedEmail = payload.email?.toLowerCase()?.trim();
-  const existingUser = await UserModel.isUserExistsByEmailWithPassword(
-    normalizedEmail,
-  );
+const OTP_COOLDOWN_MS = 60 * 1000;
 
-  // If user is already verified
-  if (existingUser && existingUser.isVerifiedByOTP) {
-    throw new AppError(httpStatus.BAD_REQUEST, 'User already exists!');
+type TOtpTarget = { name?: string; phone?: string; email?: string };
+
+/**
+ * Send one OTP to every channel the user has: SMS to the phone and, when an email exists, an email too.
+ * - requirePhone=true  -> the SMS must succeed (signup: phone is the mandatory channel).
+ * - requirePhone=false -> the OTP only needs to reach at least one channel (resend, signin, forgot password).
+ * The email channel is best-effort whenever the phone channel is available.
+ */
+const deliverOtp = async (
+  target: TOtpTarget,
+  otp: string,
+  options: { requirePhone?: boolean; subject?: string } = {},
+) => {
+  const { requirePhone = false, subject } = options;
+
+  const tasks: { channel: 'sms' | 'email'; promise: Promise<unknown> }[] = [];
+
+  if (target.phone) {
+    tasks.push({ channel: 'sms', promise: sendOtpSms(target.phone, otp) });
   }
-
-  // If user exists but is unverified (handle resend/retry)
-  if (existingUser && !existingUser.isVerifiedByOTP) {
-    const now = new Date();
-    const isWithinCooldown =
-      existingUser.lastOtpSent &&
-      now.getTime() < existingUser.lastOtpSent.getTime() + 60 * 1000;
-
-    let otp = existingUser.otp;
-    let otpExpiry = existingUser.otpExpiry;
-
-    if (!isWithinCooldown) {
-      otp = generateOtp();
-      otpExpiry = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
-
-      await sendOtpEmail({
-        email: existingUser.email,
+  if (target.email) {
+    tasks.push({
+      channel: 'email',
+      promise: sendOtpEmail({
+        email: target.email,
         otp,
-        name: payload?.name || existingUser.name,
-      });
-
-      existingUser.otp = otp;
-      existingUser.otpExpiry = otpExpiry;
-      existingUser.lastOtpSent = now;
-    }
-
-    if (payload.name) existingUser.name = payload.name;
-    if (payload.password) existingUser.password = payload.password;
-
-    await existingUser.save();
-
-    return {
-      userEmail: existingUser.email,
-    };
+        name: target.name,
+        ...(subject ? { subject } : {}),
+      }),
+    });
   }
 
-  // Brand new user registration
-  const otp = generateOtp();
-  await sendOtpEmail({
-    email: normalizedEmail,
-    otp,
-    name: payload?.name,
-  });
+  if (!tasks.length) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      'No phone number or email available to send the OTP!',
+    );
+  }
 
-  const now = new Date();
-  const newUser = await UserModel.create({
-    ...payload,
-    email: normalizedEmail,
-    otp,
-    otpExpiry: new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000),
-    lastOtpSent: now,
-    isVerifiedByOTP: false,
-  });
+  const settled = await Promise.allSettled(tasks.map((t) => t.promise));
+  const results = tasks.map((t, i) => ({
+    channel: t.channel,
+    ok: settled[i].status === 'fulfilled',
+    reason: (settled[i] as PromiseRejectedResult).reason as unknown,
+  }));
+
+  results
+    .filter((r) => !r.ok)
+    .forEach((r) =>
+      // eslint-disable-next-line no-console
+      console.error(`OTP delivery failed via ${r.channel}:`, r.reason),
+    );
+
+  const smsFailed = results.some((r) => r.channel === 'sms' && !r.ok);
+  const anyOk = results.some((r) => r.ok);
+
+  if (requirePhone && smsFailed) {
+    throw new AppError(
+      httpStatus.BAD_GATEWAY,
+      'Failed to send OTP to your phone number. Please try again later.',
+    );
+  }
+
+  if (!anyOk) {
+    throw new AppError(
+      httpStatus.BAD_GATEWAY,
+      'Failed to send OTP. Please try again later.',
+    );
+  }
 
   return {
-    userEmail: newUser.email,
+    sms: results.some((r) => r.channel === 'sms' && r.ok),
+    email: results.some((r) => r.channel === 'email' && r.ok),
   };
 };
 
-// 2. sendSignupOtpAgainIntoDB
-const sendSignupOtpAgainIntoDB = async (userEmail: string) => {
-  const now = new Date();
-  const normalizedEmail = userEmail?.toLowerCase()?.trim();
+const isDuplicateKeyError = (err: unknown): err is { keyPattern?: object } =>
+  (err as { code?: number })?.code === 11000;
 
-  const user = await UserModel.isUserExistsByEmailWithPassword(normalizedEmail);
+const duplicateKeyToAppError = (err: { keyPattern?: object }) => {
+  const key = Object.keys(err.keyPattern ?? {})[0];
+  if (key === 'phone') {
+    return new AppError(httpStatus.CONFLICT, 'Phone number already registered!');
+  }
+  if (key === 'email') {
+    return new AppError(httpStatus.CONFLICT, 'Email already registered!');
+  }
+  return new AppError(httpStatus.CONFLICT, 'User already exists!');
+};
+
+const signupResponse = (user: { phone?: string; email?: string }) => ({
+  identifier: user.phone ?? user.email,
+  phone: user.phone,
+  email: user.email,
+  // legacy field for older clients
+  userEmail: user.email,
+});
+
+// 1. createUserIntoDB
+const createUserIntoDB = async (payload: {
+  name: string;
+  phone: string;
+  email?: string;
+  password: string;
+}) => {
+  const phone = normalizePhone(payload.phone);
+  const email = normalizeEmail(payload.email);
+
+  if (!phone) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Phone number is required!');
+  }
+
+  const [byPhone, byEmail] = await Promise.all([
+    UserModel.isUserExistsByIdentifierWithPassword(phone),
+    email ? UserModel.isUserExistsByIdentifierWithPassword(email) : null,
+  ]);
+
+  // Verified accounts always win: phone and email must each be unique.
+  if (byPhone?.isVerifiedByOTP) {
+    throw new AppError(httpStatus.CONFLICT, 'Phone number already registered!');
+  }
+  if (byEmail?.isVerifiedByOTP) {
+    throw new AppError(httpStatus.CONFLICT, 'Email already registered!');
+  }
+
+  // The phone and the email point to two different (unverified) accounts
+  if (byPhone && byEmail && String(byPhone._id) !== String(byEmail._id)) {
+    throw new AppError(
+      httpStatus.CONFLICT,
+      'This phone number and email belong to different accounts!',
+    );
+  }
+
+  const existingUser = byPhone ?? byEmail;
+
+  // Unverified account exists (retry): refresh its details and re-send the OTP
+  if (existingUser) {
+    const now = new Date();
+    const isWithinCooldown =
+      existingUser.lastOtpSent &&
+      now.getTime() < existingUser.lastOtpSent.getTime() + OTP_COOLDOWN_MS;
+
+    existingUser.name = payload.name || existingUser.name;
+    existingUser.phone = phone;
+    existingUser.email = email; // setter turns undefined into "no email"
+    if (payload.password) existingUser.password = payload.password;
+
+    if (!isWithinCooldown) {
+      const otp = generateOtp();
+      await deliverOtp(
+        { name: existingUser.name, phone, email },
+        otp,
+        { requirePhone: true },
+      );
+
+      existingUser.otp = otp;
+      existingUser.otpExpiry = new Date(
+        now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000,
+      );
+      existingUser.lastOtpSent = now;
+    }
+
+    try {
+      await existingUser.save();
+    } catch (err) {
+      if (isDuplicateKeyError(err)) throw duplicateKeyToAppError(err);
+      throw err;
+    }
+
+    return signupResponse(existingUser);
+  }
+
+  // Brand new user registration: the phone OTP must be delivered before we create the account
+  const otp = generateOtp();
+  await deliverOtp({ name: payload.name, phone, email }, otp, {
+    requirePhone: true,
+  });
+
+  const now = new Date();
+  try {
+    const newUser = await UserModel.create({
+      name: payload.name,
+      password: payload.password,
+      phone,
+      ...(email ? { email } : {}),
+      otp,
+      otpExpiry: new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000),
+      lastOtpSent: now,
+      isVerifiedByOTP: false,
+    });
+
+    return signupResponse(newUser);
+  } catch (err) {
+    // two concurrent signups: the unique indexes are the last line of defence
+    if (isDuplicateKeyError(err)) throw duplicateKeyToAppError(err);
+    throw err;
+  }
+};
+
+// 2. sendSignupOtpAgainIntoDB
+const sendSignupOtpAgainIntoDB = async (identifier: string) => {
+  const now = new Date();
+
+  const user = await UserModel.isUserExistsByIdentifierWithPassword(identifier);
 
   if (!user) {
     throw new AppError(
@@ -118,10 +253,10 @@ const sendSignupOtpAgainIntoDB = async (userEmail: string) => {
   // Prevent resending within 1 minute
   if (
     user.lastOtpSent &&
-    now.getTime() < user.lastOtpSent.getTime() + 60 * 1000
+    now.getTime() < user.lastOtpSent.getTime() + OTP_COOLDOWN_MS
   ) {
     const remainingSeconds = Math.ceil(
-      (user.lastOtpSent.getTime() + 60 * 1000 - now.getTime()) / 1000,
+      (user.lastOtpSent.getTime() + OTP_COOLDOWN_MS - now.getTime()) / 1000,
     );
 
     throw new AppError(
@@ -132,12 +267,11 @@ const sendSignupOtpAgainIntoDB = async (userEmail: string) => {
 
   const otp = generateOtp();
 
-  // Send email first
-  await sendOtpEmail({
-    email: user.email,
+  // Send first (phone + email if present), save only if at least one channel worked
+  await deliverOtp(
+    { name: user.name, phone: user.phone, email: user.email },
     otp,
-    name: user.name,
-  });
+  );
 
   await UserModel.updateOne(
     { _id: user._id },
@@ -150,18 +284,15 @@ const sendSignupOtpAgainIntoDB = async (userEmail: string) => {
     },
   );
 
-  return {
-    userEmail: user.email,
-  };
+  return signupResponse(user);
 };
 
 // 3. verifySignupOtpIntoDB
-const verifySignupOtpIntoDB = async (userEmail: string, otp: string) => {
+const verifySignupOtpIntoDB = async (identifier: string, otp: string) => {
   const now = new Date();
-  const normalizedEmail = userEmail?.toLowerCase()?.trim();
   const submittedOtp = otp?.toString()?.trim();
 
-  const user = await UserModel.isUserExistsByEmailWithPassword(normalizedEmail);
+  const user = await UserModel.isUserExistsByIdentifierWithPassword(identifier);
 
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
@@ -209,7 +340,7 @@ const verifySignupOtpIntoDB = async (userEmail: string, otp: string) => {
   };
 
   const refreshTokenPayload = {
-    email: user?.email,
+    _id: user._id.toString(),
   };
 
   // tokens
@@ -222,10 +353,11 @@ const verifySignupOtpIntoDB = async (userEmail: string, otp: string) => {
   };
 };
 
-// 4. signinIntoDB
-const signinIntoDB = async (payload: { email: string; password: string }) => {
-  const normalizedEmail = payload.email?.toLowerCase()?.trim();
-  const user = await UserModel.isUserExistsByEmailWithPassword(normalizedEmail);
+// 4. signinIntoDB (identifier = phone or email)
+const signinIntoDB = async (payload: { identifier: string; password: string }) => {
+  const user = await UserModel.isUserExistsByIdentifierWithPassword(
+    payload.identifier,
+  );
 
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, 'User does not exist!');
@@ -239,12 +371,15 @@ const signinIntoDB = async (payload: { email: string; password: string }) => {
     const now = new Date();
     const isWithinCooldown =
       user.lastOtpSent &&
-      now.getTime() < user.lastOtpSent.getTime() + 60 * 1000;
+      now.getTime() < user.lastOtpSent.getTime() + OTP_COOLDOWN_MS;
 
     // If OTP expired and outside cooldown, send new otp
     if (!isWithinCooldown && (!user.otpExpiry || user.otpExpiry < now)) {
       const otp = generateOtp();
-      await sendOtpEmail({ email: user?.email, otp, name: user?.name });
+      await deliverOtp(
+        { name: user.name, phone: user.phone, email: user.email },
+        otp,
+      );
 
       await UserModel.updateOne(
         { _id: user._id },
@@ -260,8 +395,15 @@ const signinIntoDB = async (payload: { email: string; password: string }) => {
 
     throw new AppError(
       httpStatus.BAD_REQUEST,
-      'You have an unverified account. Please verify your account with the OTP sent to your email.',
-      { isVerified: false },
+      user.phone
+        ? 'You have an unverified account. Please verify your account with the OTP sent to your phone.'
+        : 'You have an unverified account. Please verify your account with the OTP sent to your email.',
+      {
+        isVerified: false,
+        identifier: user.phone ?? user.email,
+        phone: user.phone,
+        email: user.email,
+      },
     );
   }
 
@@ -284,7 +426,7 @@ const signinIntoDB = async (payload: { email: string; password: string }) => {
   };
 
   const refreshTokenPayload = {
-    email: user?.email,
+    _id: user._id.toString(),
   };
 
   // tokens
@@ -359,13 +501,34 @@ const updateProfileDataIntoDB = async (
     dob: Date;
   },
 ) => {
-  console.log({
-    userData,
-  });
+  const phone = normalizePhone(payload.phone);
 
-  const user = await UserModel.findByIdAndUpdate(userData._id, payload, {
-    returnDocument: 'after',
-  });
+  // phone must stay unique across accounts
+  if (phone) {
+    const phoneOwner = await UserModel.findOne({
+      phone,
+      _id: { $ne: userData._id },
+    }).select('_id');
+
+    if (phoneOwner) {
+      throw new AppError(
+        httpStatus.CONFLICT,
+        'Phone number already registered!',
+      );
+    }
+  }
+
+  let user;
+  try {
+    user = await UserModel.findByIdAndUpdate(
+      userData._id,
+      { ...payload, phone },
+      { returnDocument: 'after' },
+    );
+  } catch (err) {
+    if (isDuplicateKeyError(err)) throw duplicateKeyToAppError(err);
+    throw err;
+  }
 
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
@@ -447,11 +610,48 @@ const changePasswordIntoDB = async (
   };
 };
 
-// 8. forgotPassword 1.(send OTP)
-const forgotPassword = async (email: string) => {
-  const normalizedEmail = email?.toLowerCase()?.trim();
+// Forgot-password tokens identify the user by _id (legacy tokens carried only `email`)
+const findUserFromOtpToken = async (decoded: JwtPayload) => {
+  if (decoded._id) {
+    return UserModel.findById(decoded._id as string).select(
+      '+otp +otpExpiry +lastOtpSent',
+    );
+  }
+  if (decoded.email) {
+    return UserModel.findOne({
+      email: normalizeEmail(decoded.email as string),
+    }).select('+otp +otpExpiry +lastOtpSent');
+  }
+  return null;
+};
+
+const assertOtpCooldown = (lastOtpSent: Date | undefined, now: Date) => {
+  if (lastOtpSent && now.getTime() < lastOtpSent.getTime() + OTP_COOLDOWN_MS) {
+    const remainingSeconds = Math.ceil(
+      (lastOtpSent.getTime() + OTP_COOLDOWN_MS - now.getTime()) / 1000,
+    );
+
+    throw new AppError(
+      httpStatus.TOO_MANY_REQUESTS,
+      `Please wait ${remainingSeconds} seconds before requesting another OTP.`,
+    );
+  }
+};
+
+const decodeOtpToken = (token: string): JwtPayload => {
+  try {
+    return jwt.verify(token, config.jwt.otp_secret!, {
+      ignoreExpiration: true,
+    }) as JwtPayload;
+  } catch {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid token!');
+  }
+};
+
+// 8. forgotPassword 1.(send OTP) — identifier = phone or email
+const forgotPassword = async (identifier: string) => {
   const user = await UserModel.findOne({
-    email: normalizedEmail,
+    ...identifierFilter(identifier),
     isActive: true,
   }).select('+otp +otpExpiry +lastOtpSent');
 
@@ -460,33 +660,17 @@ const forgotPassword = async (email: string) => {
   }
 
   const now = new Date();
+  assertOtpCooldown(user.lastOtpSent, now);
 
-  // Cooldown check (60 seconds)
-  if (
-    user.lastOtpSent &&
-    now.getTime() < user.lastOtpSent.getTime() + 60 * 1000
-  ) {
-    const remainingSeconds = Math.ceil(
-      (user.lastOtpSent.getTime() + 60 * 1000 - now.getTime()) / 1000,
-    );
-
-    throw new AppError(
-      httpStatus.TOO_MANY_REQUESTS,
-      `Please wait ${remainingSeconds} seconds before requesting another OTP.`,
-    );
-  }
-
-  // Generate new OTP
+  // Generate new OTP and send to phone (and email if the user has one)
   const otp = generateOtp();
   const otpExpiry = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-  // Send OTP email first
-  await sendOtpEmail({
-    email: user.email,
+  await deliverOtp(
+    { name: user.name, phone: user.phone, email: user.email },
     otp,
-    name: user.name,
-    subject: 'Your Password Reset OTP',
-  });
+    { subject: 'Your Password Reset OTP' },
+  );
 
   // Update OTP in DB
   await UserModel.updateOne(
@@ -500,8 +684,8 @@ const forgotPassword = async (email: string) => {
     },
   );
 
-  // Issue token (contains email)
-  const token = jwt.sign({ email: user.email }, config.jwt.otp_secret!, {
+  // Issue token (contains user id)
+  const token = jwt.sign({ _id: user._id.toString() }, config.jwt.otp_secret!, {
     expiresIn: config.jwt.otp_secret_expires_in!,
   } as SignOptions);
 
@@ -514,59 +698,31 @@ const sendForgotPasswordOtpAgain = async (forgotPassToken: string) => {
     throw new AppError(httpStatus.BAD_REQUEST, 'Token is required!');
   }
 
-  let decoded: JwtPayload;
-  try {
-    decoded = jwt.verify(forgotPassToken, config.jwt.otp_secret!, {
-      ignoreExpiration: true,
-    }) as JwtPayload;
-  } catch {
-    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid token!');
-  }
+  const decoded = decodeOtpToken(forgotPassToken);
 
-  const email = decoded.email as string;
-
-  if (!email) {
+  if (!decoded._id && !decoded.email) {
     throw new AppError(httpStatus.BAD_REQUEST, 'Invalid token payload!');
   }
 
-  const normalizedEmail = email.toLowerCase().trim();
-  const user = await UserModel.findOne({
-    email: normalizedEmail,
-    isActive: true,
-  }).select('+otp +otpExpiry +lastOtpSent');
+  const user = await findUserFromOtpToken(decoded);
 
-  if (!user) {
+  if (!user || !user.isActive) {
     throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
   }
 
   const now = new Date();
-
-  // Prevent resending within 1 minute
-  if (
-    user.lastOtpSent &&
-    now.getTime() < user.lastOtpSent.getTime() + 60 * 1000
-  ) {
-    const remainingSeconds = Math.ceil(
-      (user.lastOtpSent.getTime() + 60 * 1000 - now.getTime()) / 1000,
-    );
-
-    throw new AppError(
-      httpStatus.TOO_MANY_REQUESTS,
-      `Please wait ${remainingSeconds} seconds before requesting another OTP.`,
-    );
-  }
+  assertOtpCooldown(user.lastOtpSent, now);
 
   // Generate new OTP
   const otp = generateOtp();
   const otpExpiry = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-  // Send email first
-  await sendOtpEmail({
-    email: user.email,
+  // Send first (phone + email if present)
+  await deliverOtp(
+    { name: user.name, phone: user.phone, email: user.email },
     otp,
-    name: user.name,
-    subject: 'Your Password Reset OTP',
-  });
+    { subject: 'Your Password Reset OTP' },
+  );
 
   // Update in DB
   await UserModel.updateOne(
@@ -592,27 +748,15 @@ const verifyOtpForForgotPassword = async (payload: {
     throw new AppError(httpStatus.BAD_REQUEST, 'Token is required!');
   }
 
-  let decoded: JwtPayload;
-  try {
-    decoded = jwt.verify(payload.token, config.jwt.otp_secret!, {
-      ignoreExpiration: true,
-    }) as JwtPayload;
-  } catch {
-    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid token!');
-  }
+  const decoded = decodeOtpToken(payload.token);
 
-  const email = decoded.email as string;
-  if (!email) {
+  if (!decoded._id && !decoded.email) {
     throw new AppError(httpStatus.BAD_REQUEST, 'Invalid token payload!');
   }
 
-  const normalizedEmail = email.toLowerCase().trim();
-  const user = await UserModel.findOne({
-    email: normalizedEmail,
-    isActive: true,
-  }).select('+otp +otpExpiry +lastOtpSent');
+  const user = await findUserFromOtpToken(decoded);
 
-  if (!user) {
+  if (!user || !user.isActive) {
     throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
   }
 
@@ -643,7 +787,7 @@ const verifyOtpForForgotPassword = async (payload: {
   // OTP verified → issue reset password token
   const resetPasswordToken = jwt.sign(
     {
-      email: user.email,
+      _id: user._id.toString(),
       isResetPassword: true,
     },
     config.jwt.otp_secret!,
@@ -666,8 +810,9 @@ const resetPasswordIntoDB = async (
   const resetPasswordPayload = verifyToken(
     resetPasswordToken,
     config.jwt.otp_secret!,
-  ) as {
-    email: string;
+  ) as unknown as {
+    _id?: string;
+    email?: string;
     isResetPassword?: boolean;
   };
 
@@ -675,11 +820,12 @@ const resetPasswordIntoDB = async (
     throw new AppError(httpStatus.FORBIDDEN, 'Invalid reset password token!');
   }
 
-  const normalizedEmail = resetPasswordPayload.email?.toLowerCase()?.trim();
-  const user = await UserModel.findOne({
-    email: normalizedEmail,
-    isActive: true,
-  });
+  const user = resetPasswordPayload._id
+    ? await UserModel.findOne({ _id: resetPasswordPayload._id, isActive: true })
+    : await UserModel.findOne({
+        email: normalizeEmail(resetPasswordPayload.email),
+        isActive: true,
+      });
 
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, 'User not found!');
@@ -706,12 +852,16 @@ const getNewAccessTokenFromServer = async (refreshToken: string) => {
   const decoded = verifyToken(
     refreshToken,
     config.jwt.refresh_secret!,
-  ) as JwtPayload;
+  ) as unknown as JwtPayload;
 
-  const { email, iat } = decoded;
+  const { _id, email, iat } = decoded;
 
-  // checking if the user is exist
-  const user = await UserModel.isUserExistsByEmailWithPassword(email);
+  // checking if the user is exist (new tokens carry _id, legacy tokens only email)
+  const user = _id
+    ? await UserModel.findById(_id)
+    : email
+      ? await UserModel.findOne({ email: normalizeEmail(email as string) })
+      : null;
 
   if (!user) {
     throw new AppError(httpStatus.NOT_FOUND, 'User not exists!');
@@ -760,9 +910,10 @@ const deactivateAccountIntoDB = async (
 ) => {
   const { email, password, deactivationReason } = payload;
 
+  // email is optional (phone-only accounts have none); when sent it must match this account
   const currentUser = await UserModel.findOne({
     _id: user._id,
-    email: email,
+    ...(email ? { email: normalizeEmail(email) } : {}),
   }).select('+password');
 
   if (!currentUser) {

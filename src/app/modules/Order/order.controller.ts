@@ -20,9 +20,19 @@ const previewCheckout = asyncHandler(async (req, res) => {
 
 // 2. createOrder
 const createOrder = asyncHandler(async (req, res) => {
-  console.log(req.body);
+  // Client IP/user agent are forwarded by the Next.js server action (the
+  // request itself comes from that server, not the shopper's browser).
+  const clientTracking = req.body.trackingData ?? {};
+  const trackingData = {
+    ...clientTracking,
+    clientIp: clientTracking.clientIp || req.ip,
+    userAgent: clientTracking.userAgent || req.get('user-agent'),
+  };
 
-  const order = await OrderService.createOrderIntoDB(req.user, req.body);
+  const order = await OrderService.createOrderIntoDB(req.user, {
+    ...req.body,
+    trackingData,
+  });
 
   if (req.body.paymentMethod === 'PORTPOS') {
     const payment = await PaymentService.initiatePortPosPayment(

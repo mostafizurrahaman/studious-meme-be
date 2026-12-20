@@ -17,7 +17,7 @@ export const defaultUserImage: string =
 export const OTP_EXPIRY_MINUTES = Number(config.otp_expiry_minutes) || 5;
 
 export type TDeactiveAccountPayload = {
-  email: string;
+  email?: string;
   password: string;
   deactivationReason: string;
 };

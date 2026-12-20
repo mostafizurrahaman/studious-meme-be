@@ -7,7 +7,9 @@ import { Payment } from './payment.model';
 import { OrderModel } from '../Order/order.model';
 import { OrderService } from '../Order/order.service';
 import { PortPosService } from './portpos.service';
-import { sendOrderConfirmationEmail } from '../../utils';
+import { sendOrderConfirmationEmail, sendOrderStatusSms } from '../../utils';
+import { normalizePhone } from '../User/user.identifier';
+import { TrackingService } from '../Tracking/tracking.service';
 
 type PortPosInitiationResult = {
   orderId: string;
@@ -316,6 +318,30 @@ const finalizePaymentFromGateway = async (
     transactionId: payment?.transactionId || order.transactionId || '',
   });
 
+  if (finalStatus === 'PAID') {
+    // Idempotent (claimed atomically per order), so repeat IPNs are safe
+    void TrackingService.trackPurchase(order.orderId);
+  }
+
+  // Only on the first transition, so repeat IPNs never re-send the SMS
+  if (shouldSendConfirmationEmail) {
+    void sendOrderStatusSms(
+      normalizePhone(order.customer.phone) ?? order.customer.phone,
+      'PAID',
+      order.orderId,
+      order.total,
+    );
+  } else if (
+    finalStatus !== 'PAID' &&
+    !(order.paymentStatus === finalStatus && order.status === 'CANCELLED')
+  ) {
+    void sendOrderStatusSms(
+      normalizePhone(order.customer.phone) ?? order.customer.phone,
+      'PAYMENT_FAILED',
+      order.orderId,
+    );
+  }
+
   if (shouldSendConfirmationEmail) {
     const recipientEmail = await resolveOrderNotificationEmail(order);
 
@@ -599,6 +625,7 @@ const verifyPortPosPayment = async (user: IUser, orderId: string) => {
     invoiceId,
     paymentStatus: freshOrder?.paymentStatus ?? order.paymentStatus,
     orderStatus: freshOrder?.status ?? order.status,
+    total: freshOrder?.total ?? order.total,
     verifiedStatus,
   };
 };

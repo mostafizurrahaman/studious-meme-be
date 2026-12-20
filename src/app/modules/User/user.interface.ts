@@ -4,11 +4,11 @@ import { TRole } from './user.constant';
 // Instance methods
 export interface IUser extends Document {
   name: string;
-  phone: string;
+  phone?: string;
   dob: Date;
   image: string;
 
-  email: string;
+  email?: string;
   password: string;
   passwordChangedAt?: Date;
 
@@ -35,4 +35,7 @@ export interface IUser extends Document {
 // Static methods
 export interface IUserModel extends Model<IUser> {
   isUserExistsByEmailWithPassword(email: string): Promise<IUser | null>;
+  isUserExistsByIdentifierWithPassword(
+    identifier: string,
+  ): Promise<IUser | null>;
 }

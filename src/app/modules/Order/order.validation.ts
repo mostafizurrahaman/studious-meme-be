@@ -11,6 +11,17 @@ const orderItemSchema = z.object({
     .positive({ message: 'Quantity must be at least 1!' }),
 });
 
+const trackingDataSchema = z
+  .object({
+    gaClientId: z.string().trim().max(100).optional(),
+    fbp: z.string().trim().max(200).optional(),
+    fbc: z.string().trim().max(400).optional(),
+    clientIp: z.string().trim().max(64).optional(),
+    userAgent: z.string().trim().max(500).optional(),
+    eventSourceUrl: z.string().trim().max(1000).optional(),
+  })
+  .optional();
+
 const createOrderSchema = z.object({
   body: z.object({
     items: z
@@ -40,6 +51,7 @@ const createOrderSchema = z.object({
     paymentMethod: z.enum(['COD', 'CASH_ON_DELIVERY', 'PORTPOS'], {
       error: 'Payment method is required!',
     }),
+    trackingData: trackingDataSchema,
   }),
 });
 

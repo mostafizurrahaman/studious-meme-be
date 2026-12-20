@@ -1,16 +1,23 @@
 import httpStatus from 'http-status';
-import { AppError, sendOrderConfirmationEmail } from '../../utils';
+import {
+  AppError,
+  sendOrderConfirmationEmail,
+  sendOrderStatusSms,
+} from '../../utils';
+import { normalizePhone } from '../User/user.identifier';
 import { IUser } from '../User/user.interface';
 import { ProductModel } from '../Product/product.model';
 import { OrderModel } from './order.model';
 import {
   IOrderItemSnapshot,
+  IOrderTrackingData,
   TOrderStatus,
   TPaymentGateway,
   TPaymentMethodInput,
   TPaymentStatus,
 } from './order.interface';
 import { normalizePaymentMethod } from './order.utils';
+import { TrackingService } from '../Tracking/tracking.service';
 import { CouponService } from '../Coupon/coupon.service';
 import {
   DEFAULT_SELLING_UNIT,
@@ -29,6 +36,7 @@ type CreateOrderPayload = {
   };
   couponCode?: string;
   paymentMethod: TPaymentMethodInput;
+  trackingData?: IOrderTrackingData;
 };
 
 type ProductForCheckout = {
@@ -381,6 +389,7 @@ const createOrderIntoDB = async (user: IUser, payload: CreateOrderPayload) => {
       paymentGateway,
       paymentStatus,
       status: orderStatus,
+      trackingData: payload.trackingData,
     });
 
     if (normalizedPaymentMethod === 'CASH_ON_DELIVERY') {
@@ -414,6 +423,16 @@ const createOrderIntoDB = async (user: IUser, payload: CreateOrderPayload) => {
           console.error('Failed to send COD order confirmation email:', error);
         });
       }
+
+      void sendOrderStatusSms(
+        normalizePhone(payload.customer.phone) ?? payload.customer.phone,
+        'PLACED',
+        order.orderId,
+        total,
+      );
+
+      // Fire-and-forget: never delay or fail the order response
+      void TrackingService.trackPurchase(order.orderId);
     }
 
     return order;
@@ -518,6 +537,13 @@ const updateOrderStatusIntoDB = async (
   if (!order) {
     throw new AppError(httpStatus.NOT_FOUND, 'Order not found!');
   }
+
+  void sendOrderStatusSms(
+    normalizePhone(order.customer?.phone) ?? order.customer?.phone,
+    status,
+    order.orderId,
+    order.total,
+  );
 
   return order;
 };

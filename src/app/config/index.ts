@@ -134,6 +134,16 @@ export default {
     duplicateWindowMs: Number(process.env.REQUEST_DEDUP_WINDOW_MS ?? 5000),
   },
 
+  tracking: {
+    ga4MeasurementId: process.env.GA_MEASUREMENT_ID,
+    ga4ApiSecret: process.env.GA_API_SECRET,
+    metaPixelId: process.env.META_PIXEL_ID,
+    metaAccessToken: process.env.META_ACCESS_TOKEN,
+    // Optional: use the code from Events Manager > Test events while testing
+    metaTestEventCode: process.env.META_TEST_EVENT_CODE,
+    metaApiVersion: process.env.META_API_VERSION ?? 'v21.0',
+  },
+
   urls: {
     frontend_app: process.env.FRONTEND_APP_URL,
     backend_public: process.env.BACKEND_PUBLIC_URL,

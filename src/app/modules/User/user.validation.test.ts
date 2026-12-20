@@ -7,6 +7,7 @@ describe('User Validation - Critical Paths', () => {
       const result = UserValidation.createUserSchema.safeParse({
         body: {
           name: 'John Doe',
+          phone: '01712345678',
           email: 'john@example.com',
           password: 'Password123!',
         },
@@ -19,6 +20,7 @@ describe('User Validation - Critical Paths', () => {
       const result = UserValidation.createUserSchema.safeParse({
         body: {
           name: 'John Doe',
+          phone: '01712345678',
           email: 'invalid-email',
           password: 'Password123!',
         },
@@ -31,6 +33,7 @@ describe('User Validation - Critical Paths', () => {
       const result = UserValidation.createUserSchema.safeParse({
         body: {
           name: 'John Doe',
+          phone: '01712345678',
           email: 'john@example.com',
           password: '123',
         },
@@ -43,6 +46,7 @@ describe('User Validation - Critical Paths', () => {
       const result = UserValidation.createUserSchema.safeParse({
         body: {
           name: 'Jo',
+          phone: '01712345678',
           email: 'john@example.com',
           password: 'Password123!',
         },
@@ -55,6 +59,7 @@ describe('User Validation - Critical Paths', () => {
       const result = UserValidation.createUserSchema.safeParse({
         body: {
           name: 'John Doe',
+          phone: '01712345678',
           email: 'JOHN@EXAMPLE.COM',
           password: 'Password123!',
         },
@@ -63,6 +68,57 @@ describe('User Validation - Critical Paths', () => {
       expect(result.success).toBe(true);
       if (result.success) {
         expect(result.data.body.email).toBe('john@example.com');
+      }
+    });
+
+    it('should require a phone number', () => {
+      const result = UserValidation.createUserSchema.safeParse({
+        body: { name: 'John Doe', password: 'Password123!' },
+      });
+      expect(result.success).toBe(false);
+    });
+
+    it('should allow signup without an email (email is optional)', () => {
+      const result = UserValidation.createUserSchema.safeParse({
+        body: {
+          name: 'John Doe',
+          phone: '01712345678',
+          password: 'Password123!',
+        },
+      });
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.body.email).toBeUndefined();
+    });
+
+    it('should treat an empty email string as not provided', () => {
+      const result = UserValidation.createUserSchema.safeParse({
+        body: {
+          name: 'John Doe',
+          phone: '01712345678',
+          email: '   ',
+          password: 'Password123!',
+        },
+      });
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.body.email).toBeUndefined();
+    });
+
+    it('should normalize +880 / 880 phone formats to 01XXXXXXXXX', () => {
+      for (const raw of ['+8801712345678', '8801712345678', '017-1234 5678']) {
+        const result = UserValidation.createUserSchema.safeParse({
+          body: { name: 'John Doe', phone: raw, password: 'Password123!' },
+        });
+        expect(result.success).toBe(true);
+        if (result.success) expect(result.data.body.phone).toBe('01712345678');
+      }
+    });
+
+    it('should reject an invalid phone number', () => {
+      for (const raw of ['abc', '12345', '01212345678', '0171234567']) {
+        const result = UserValidation.createUserSchema.safeParse({
+          body: { name: 'John Doe', phone: raw, password: 'Password123!' },
+        });
+        expect(result.success).toBe(false);
       }
     });
   });
@@ -77,6 +133,23 @@ describe('User Validation - Critical Paths', () => {
       });
 
       expect(result.success).toBe(true);
+    });
+
+    it('should accept a phone number as the signin identifier', () => {
+      const result = UserValidation.signinSchema.safeParse({
+        body: { identifier: '+8801712345678', password: 'Password123!' },
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.body.identifier).toBe('01712345678');
+    });
+
+    it('should reject signin without any identifier', () => {
+      const result = UserValidation.signinSchema.safeParse({
+        body: { password: 'Password123!' },
+      });
+
+      expect(result.success).toBe(false);
     });
 
     it('should reject invalid email in signin', () => {
@@ -138,6 +211,14 @@ describe('User Validation - Critical Paths', () => {
   });
 
   describe('verifySignupOtpSchema', () => {
+    it('should accept a phone identifier', () => {
+      const result = UserValidation.verifySignupOtpSchema.safeParse({
+        body: { identifier: '01712345678', otp: '123456' },
+      });
+
+      expect(result.success).toBe(true);
+    });
+
     it('should validate valid OTP data', () => {
       const result = UserValidation.verifySignupOtpSchema.safeParse({
         body: {

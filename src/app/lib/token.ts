@@ -6,8 +6,8 @@ import { AppError } from '../utils';
 type TTokenData = {
   _id: string;
   name: string;
-  email: string;
-  phone: string;
+  email?: string;
+  phone?: string;
   dob: Date;
   image: string;
   role: string;
@@ -40,7 +40,8 @@ export const createAccessToken = (payload: TTokenData): string => {
 //   return token;
 // };
 
-export const createRefreshToken = (payload: { email: string }): string => {
+// Identified by user id (email is optional now). Old tokens carrying only `email` are still accepted on refresh.
+export const createRefreshToken = (payload: { _id: string }): string => {
   const token = jwt.sign(payload, config.jwt.refresh_secret!, {
     algorithm: 'HS256',
     expiresIn: config.jwt.refresh_expires_in!,
@@ -53,7 +54,7 @@ export interface ITokenUser {
   id: string;
   name: string;
   image: string;
-  email: string;
+  email?: string;
   role: string;
 }
 

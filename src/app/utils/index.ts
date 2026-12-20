@@ -8,6 +8,7 @@ import sendContactUsEmail from './sendContactUsEmail';
 import sendOrderConfirmationEmail from './sendOrderConfirmationEmail';
 import sendOtpEmail from './sendOtpEmail';
 import sendResponse from './sendResponse';
+import { sendOtpSms, sendOrderStatusSms } from './send-sms';
 import {
   deleteImageByUrl,
   deleteMultipleImagesByUrls,
@@ -39,6 +40,8 @@ export {
   notFoundHandler,
   options,
   sendOtpEmail,
+  sendOtpSms,
+  sendOrderStatusSms,
   deleteFile,
   sendContactUsEmail,
   sendOrderConfirmationEmail,
