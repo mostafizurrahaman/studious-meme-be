@@ -8,23 +8,8 @@ const SMS_ENDPOINT = 'https://api.bdbulksms.net/api.php?json';
 const buildOtpMessage = (otp: string) =>
   `(Malamal.com.bd) আপনার ওটিপি ${otp}। কারো সাথে শেয়ার করবেন না।`;
 
-export const sendSms = async (number: string, otp: string) => {
-  const formData = new FormData();
-
-  formData.set('token', config.otpToken!);
-  formData.set('message', buildOtpMessage(otp));
-  formData.set('to', number);
-  try {
-    const res = await axios.post(SMS_ENDPOINT, formData);
-
-    return res.data;
-  } catch (error) {
-    console.log(error);
-  }
-};
-
 /**
- * Same as sendSms but throws an AppError when the SMS could not be delivered
+ * Sends the OTP SMS and throws an AppError when the SMS could not be delivered
  * to the gateway, so callers can decide whether the phone channel is mandatory.
  */
 export const sendOtpSms = async (number: string, otp: string) => {
