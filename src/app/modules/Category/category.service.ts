@@ -36,20 +36,44 @@ const createCategoryIntoDB = async (
   return category;
 };
 
+// Sorting helpers: names ascending, case-insensitive, numbers natural (e.g. "2" < "10")
+const NAME_COLLATION = { locale: 'en', strength: 2, numericOrdering: true } as const;
+
+const sortSubCategoriesByName = <T extends { name?: string }>(
+  subCategories: T[] | undefined,
+): T[] =>
+  [...(subCategories ?? [])].sort((a, b) =>
+    (a.name ?? '').localeCompare(b.name ?? '', 'en', {
+      sensitivity: 'base',
+      numeric: true,
+    }),
+  );
+
 // 2. getAllCategoriesFromDB
 const getAllCategoriesFromDB = async () =>
-  CategoryModel.find({}).sort({ name: 1 }).lean();
+  CategoryModel.find({})
+    .sort({ name: 1 })
+    .collation(NAME_COLLATION)
+    .lean()
+    .then(categories =>
+      categories.map(category => ({
+        ...category,
+        subCategories: sortSubCategoriesByName(category.subCategories),
+      })),
+    );
 
 // 3. getActiveCategoriesFromDB`
 const getActiveCategoriesFromDB = async () =>
   CategoryModel.find({ isActive: true })
     .sort({ name: 1 })
+    .collation(NAME_COLLATION)
     .lean()
     .then(categories =>
       categories.map(category => ({
         ...category,
-        subCategories:
-          category.subCategories?.filter(item => item.isActive !== false) ?? [],
+        subCategories: sortSubCategoriesByName(
+          category.subCategories?.filter(item => item.isActive !== false),
+        ),
       })),
     );
 
@@ -58,12 +82,14 @@ const getCategoryOptionsFromDB = async () =>
   CategoryModel.find({ isActive: true })
     .select('_id name slug subCategories.slug subCategories.name subCategories.isActive')
     .sort({ name: 1 })
+    .collation(NAME_COLLATION)
     .lean()
     .then(categories =>
       categories.map(category => ({
         ...category,
-        subCategories:
-          category.subCategories?.filter(item => item.isActive !== false) ?? [],
+        subCategories: sortSubCategoriesByName(
+          category.subCategories?.filter(item => item.isActive !== false),
+        ),
       })),
     );
 
@@ -71,7 +97,7 @@ const getCategoryOptionsFromDB = async () =>
 const getCategoryBySlugFromDB = async (slug: string) => {
   const doc = await CategoryModel.findOne({ slug }).lean();
   if (!doc) throw new AppError(httpStatus.NOT_FOUND, 'Category not found!');
-  return doc;
+  return { ...doc, subCategories: sortSubCategoriesByName(doc.subCategories) };
 };
 
 // 4. getActiveCategoryBySlugFromDB
@@ -81,8 +107,9 @@ const getActiveCategoryBySlugFromDB = async (slug: string) => {
 
   return {
     ...doc,
-    subCategories:
-      doc.subCategories?.filter(item => item.isActive !== false) ?? [],
+    subCategories: sortSubCategoriesByName(
+      doc.subCategories?.filter(item => item.isActive !== false),
+    ),
   };
 };
 
@@ -342,7 +369,7 @@ const getAllSubCategories = async (query: TGetAllSubCategoriesQueryType) => {
     searchTerm,
     categoryId,
     categorySlug,
-    sortBy = 'subCategorySlug',
+    sortBy = 'subCategoryName',
     sortOrder = 'asc',
     includeInActive = false,
     skipLimitAndPagination = false,
@@ -535,7 +562,7 @@ const getAllSubCategories = async (query: TGetAllSubCategoriesQueryType) => {
     },
   });
 
-  const result = await CategoryModel.aggregate(pipeline);
+  const result = await CategoryModel.aggregate(pipeline).collation(NAME_COLLATION);
 
   const data = result?.[0]?.data;
   const total = result?.[0]?.meta?.[0]?.total || 0;
