@@ -7,6 +7,7 @@ import {
 import { normalizePhone } from '../User/user.identifier';
 import { IUser } from '../User/user.interface';
 import { ProductModel } from '../Product/product.model';
+import { notifyProductChangedBySku } from '../Lazychat/lazychat.sync';
 import { OrderModel } from './order.model';
 import {
   IOrderItemSnapshot,
@@ -118,6 +119,8 @@ const decrementProductStock = async (sku: string, quantity: number) => {
       `Not enough stock available for SKU ${sku}.`,
     );
   }
+
+  notifyProductChangedBySku(sku);
 
   return updated;
 };
@@ -445,6 +448,7 @@ const createOrderIntoDB = async (user: IUser, payload: CreateOrderPayload) => {
         ),
       ),
     );
+    updatedStocks.forEach((item) => notifyProductChangedBySku(item.sku));
 
     throw error;
   }

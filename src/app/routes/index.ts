@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { UserRoutes } from '../modules/User/user.route';
+import { LazychatRoutes } from '../modules/Lazychat/lazychat.routes';
 import { AdminRoutes } from '../modules/Admin/admin.routes';
 import { DashboardRoutes } from '../modules/Dashboard/dashboard.routes';
 import { ComparisonHistoryRoutes } from '../modules/ComparisonHistory/comparisonHistory.routes';
@@ -26,6 +27,10 @@ const router = Router();
 
 
 const moduleRoutes = [
+  {
+    path: '/lazychat',
+    route: LazychatRoutes,
+  },
   {
     path: '/user',
     route: UserRoutes,

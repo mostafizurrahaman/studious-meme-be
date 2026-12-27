@@ -96,6 +96,21 @@ export default {
     webhook_ip_allowlist: process.env.PAYMENT_WEBHOOK_IP_ALLOWLIST,
   },
 
+  lazychat: {
+    // Lazychat -> us (Bearer keys we generate)
+    products_api_key: process.env.LAZYCHAT_PRODUCTS_API_KEY,
+    order_api_key: process.env.LAZYCHAT_ORDER_API_KEY,
+    // us -> Lazychat (from Lazychat: Settings > Custom Integration > Connection details)
+    product_change_url: process.env.LAZYCHAT_PRODUCT_CHANGE_URL,
+    product_change_token: process.env.LAZYCHAT_PRODUCT_CHANGE_TOKEN,
+    product_delete_url: process.env.LAZYCHAT_PRODUCT_DELETE_URL,
+    product_delete_token: process.env.LAZYCHAT_PRODUCT_DELETE_TOKEN,
+    site_url: (process.env.SITE_URL ?? 'https://malamal.com.bd').replace(
+      /\/$/,
+      '',
+    ),
+  },
+
   redis: {
     url: process.env.REDIS_URL,
     rateLimitPrefix:
