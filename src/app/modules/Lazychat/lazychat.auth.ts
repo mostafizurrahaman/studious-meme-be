@@ -23,9 +23,13 @@ export const isValidBearerKey = (
  * so the integration is off until its env vars are set.
  */
 export const requireBearerKey =
-  (getKey: () => string | undefined) =>
+  (getKeys: () => Array<string | undefined>) =>
   (req: Request, _res: Response, next: NextFunction) => {
-    if (!isValidBearerKey(req.headers.authorization, getKey())) {
+    const authorized = getKeys().some(key =>
+      isValidBearerKey(req.headers.authorization, key),
+    );
+
+    if (!authorized) {
       return next(new AppError(httpStatus.UNAUTHORIZED, 'Unauthorized'));
     }
     next();

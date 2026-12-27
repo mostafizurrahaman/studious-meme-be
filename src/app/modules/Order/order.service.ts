@@ -12,12 +12,14 @@ import { OrderModel } from './order.model';
 import {
   IOrderItemSnapshot,
   IOrderTrackingData,
+  TOrderSource,
   TOrderStatus,
   TPaymentGateway,
   TPaymentMethodInput,
   TPaymentStatus,
 } from './order.interface';
 import { normalizePaymentMethod } from './order.utils';
+import { COD_REASONS } from './order.constants';
 import { TrackingService } from '../Tracking/tracking.service';
 import { CouponService } from '../Coupon/coupon.service';
 import {
@@ -38,6 +40,17 @@ type CreateOrderPayload = {
   couponCode?: string;
   paymentMethod: TPaymentMethodInput;
   trackingData?: IOrderTrackingData;
+};
+
+export type CreateOrderOptions = {
+  /** Where the order came from; omitted for normal website checkout. */
+  source?: TOrderSource;
+  /** The id of the order in the external system (used for idempotency). */
+  externalOrderId?: string;
+  /** Integration orders may be below the COD minimum subtotal (product-level COD blocks still apply). */
+  allowBelowCodMinimum?: boolean;
+  /** Skip browser-based purchase tracking (no GA/Meta cookies exist for these orders). */
+  skipTracking?: boolean;
 };
 
 type ProductForCheckout = {
@@ -268,7 +281,11 @@ const previewCheckoutFromDB = async (payload: CreateOrderPayload) => {
 };
 
 // 2. createOrderIntoDB
-const createOrderIntoDB = async (user: IUser, payload: CreateOrderPayload) => {
+const createOrderIntoDB = async (
+  user: IUser,
+  payload: CreateOrderPayload,
+  options: CreateOrderOptions = {},
+) => {
   const skuList = payload.items.map((item) => item.sku);
   const products = (await ProductModel.find({
     sku: { $in: skuList },
@@ -349,7 +366,15 @@ const createOrderIntoDB = async (user: IUser, payload: CreateOrderPayload) => {
       payload.paymentMethod,
     );
 
-    if (normalizedPaymentMethod === 'CASH_ON_DELIVERY' && !codEligible) {
+    const blockedByMinimumOnly =
+      options.allowBelowCodMinimum === true &&
+      !codReasons.includes(COD_REASONS.blockedByProduct);
+
+    if (
+      normalizedPaymentMethod === 'CASH_ON_DELIVERY' &&
+      !codEligible &&
+      !blockedByMinimumOnly
+    ) {
       throw new AppError(
         httpStatus.BAD_REQUEST,
         codReasons.includes(
@@ -368,6 +393,10 @@ const createOrderIntoDB = async (user: IUser, payload: CreateOrderPayload) => {
 
     const order = await OrderModel.create({
       orderId: createOrderId(),
+      ...(options.source ? { source: options.source } : {}),
+      ...(options.externalOrderId
+        ? { externalOrderId: options.externalOrderId }
+        : {}),
       user: user._id,
       items,
       customer: {
@@ -435,7 +464,9 @@ const createOrderIntoDB = async (user: IUser, payload: CreateOrderPayload) => {
       );
 
       // Fire-and-forget: never delay or fail the order response
-      void TrackingService.trackPurchase(order.orderId);
+      if (!options.skipTracking) {
+        void TrackingService.trackPurchase(order.orderId);
+      }
     }
 
     return order;

@@ -54,8 +54,12 @@ export interface IOrderTrackingData {
   eventSourceUrl?: string;
 }
 
+export type TOrderSource = 'WEBSITE' | 'LAZYCHAT';
+
 export interface IOrder extends Document {
   orderId: string;
+  source?: TOrderSource;
+  externalOrderId?: string;
   user: Types.ObjectId;
   items: IOrderItemSnapshot[];
   customer: IOrderCustomerInfo;

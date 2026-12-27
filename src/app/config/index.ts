@@ -100,6 +100,10 @@ export default {
     // Lazychat -> us (Bearer keys we generate)
     products_api_key: process.env.LAZYCHAT_PRODUCTS_API_KEY,
     order_api_key: process.env.LAZYCHAT_ORDER_API_KEY,
+    // Token Lazychat sends to the product API until our key is saved on its Custom Integration page (optional)
+    bootstrap_token: process.env.LAZYCHAT_BOOTSTRAP_TOKEN,
+    // Existing user that owns orders placed through Lazychat (orders require a user)
+    system_user_id: process.env.LAZYCHAT_SYSTEM_USER_ID,
     // us -> Lazychat (from Lazychat: Settings > Custom Integration > Connection details)
     product_change_url: process.env.LAZYCHAT_PRODUCT_CHANGE_URL,
     product_change_token: process.env.LAZYCHAT_PRODUCT_CHANGE_TOKEN,
