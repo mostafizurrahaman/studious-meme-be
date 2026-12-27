@@ -53,6 +53,9 @@ const orderTrackingSchema = new Schema<IOrderTrackingData>(
 const orderSchema = new Schema<IOrder>(
   {
     orderId: { type: String, required: true, unique: true },
+    // Orders created through an integration (e.g. Lazychat). Absent = placed on the website.
+    source: { type: String, enum: ['WEBSITE', 'LAZYCHAT'] },
+    externalOrderId: { type: String },
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     items: { type: [orderItemSnapshotSchema], required: true },
     customer: { type: orderCustomerSchema, required: true },
@@ -127,6 +130,15 @@ orderSchema.index(
 orderSchema.index(
   { status: 1, createdAt: -1 },
   { name: 'order_status_createdAt_idx' },
+);
+// One order per external id (idempotent retries); only indexes orders that have one.
+orderSchema.index(
+  { source: 1, externalOrderId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { externalOrderId: { $type: 'string' } },
+    name: 'order_source_externalOrderId_idx',
+  },
 );
 orderSchema.index(
   { invoiceId: 1 },

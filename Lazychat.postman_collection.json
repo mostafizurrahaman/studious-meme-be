@@ -1,0 +1,433 @@
+{
+  "info": {
+    "name": "Malamal - Lazychat APIs",
+    "description": "New Lazychat integration endpoints (branch feat/lazychat-integration). Set the collection variables first. Keys are NOT stored here: paste them into your own Postman environment / current value only, never commit them.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000/api/v1", "description": "Local: http://localhost:5000/api/v1  |  Production (after deploy): https://api.malamal.com.bd/api/v1" },
+    { "key": "productsKey", "value": "", "description": "LAZYCHAT_PRODUCTS_API_KEY (or LAZYCHAT_BOOTSTRAP_TOKEN)" },
+    { "key": "orderKey", "value": "", "description": "LAZYCHAT_ORDER_API_KEY" },
+    { "key": "sku", "value": "12862", "description": "An existing, active product SKU (test only against a LOCAL/test database)" },
+    { "key": "lazychatOrderId", "value": "9001", "description": "Lazychat order id. Same id sent twice returns the existing order (200)." }
+  ],
+  "item": [
+    {
+      "name": "1. Product API (Lazychat -> Malamal)",
+      "item": [
+        {
+          "name": "GET products - page 1 (with key)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('has metadata + products', () => {",
+                  "  pm.expect(j).to.have.property('metadata');",
+                  "  pm.expect(j.metadata).to.have.all.keys('total', 'page', 'per_page');",
+                  "  pm.expect(j.products).to.be.an('array');",
+                  "});",
+                  "pm.test('no success envelope (raw Lazychat body)', () => pm.expect(j).to.not.have.property('success'));",
+                  "if (j.products.length) {",
+                  "  const p = j.products[0];",
+                  "  pm.test('product has Lazychat fields', () => {",
+                  "    ['id','title','slug','url','published','purchasable','sku','pricing','inventory','categories','images','created_at','updated_at'].forEach(k => pm.expect(p).to.have.property(k));",
+                  "    pm.expect(p.id).to.be.a('string');",
+                  "    pm.expect(p.pricing.regular_price).to.be.a('string');",
+                  "    pm.expect(p.updated_at).to.match(/Z$/);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{productsKey}}" },
+              { "key": "X-LazyChat-Domain", "value": "lazychat.io" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/products?page=1&per_page=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "products"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "per_page", "value": "50" }
+              ]
+            },
+            "description": "Every non-deleted product in the Lazychat format, oldest first. per_page: 1-100 (default 50)."
+          }
+        },
+        {
+          "name": "GET products - small page (per_page=2, page=2)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('paging echoed', () => {",
+                  "  pm.expect(j.metadata.page).to.eql(2);",
+                  "  pm.expect(j.metadata.per_page).to.eql(2);",
+                  "  pm.expect(j.products.length).to.be.at.most(2);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{productsKey}}" },
+              { "key": "X-LazyChat-Domain", "value": "lazychat.io" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/products?page=2&per_page=2",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "products"],
+              "query": [
+                { "key": "page", "value": "2" },
+                { "key": "per_page", "value": "2" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET products - per_page too large (falls back to 50)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', () => pm.response.to.have.status(200));",
+                  "pm.test('per_page falls back to 50', () => pm.expect(pm.response.json().metadata.per_page).to.eql(50));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{productsKey}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/products?per_page=9999",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "products"],
+              "query": [{ "key": "per_page", "value": "9999" }]
+            }
+          }
+        },
+        {
+          "name": "GET products - NO key (expect 401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('401 without key', () => pm.response.to.have.status(401));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/products",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "products"]
+            }
+          }
+        },
+        {
+          "name": "GET products - wrong key (expect 401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('401 with wrong key', () => pm.response.to.have.status(401));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer definitely-not-the-key" }],
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/products",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "products"]
+            }
+          }
+        },
+        {
+          "name": "GET products - order key must NOT work (expect 401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('401: order key does not open the product API', () => pm.response.to.have.status(401));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{orderKey}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/products",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "products"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Order API (Lazychat -> Malamal)  -  creates REAL orders: use a local/test DB",
+      "item": [
+        {
+          "name": "POST order - valid COD order (expect 201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 created (or 200 if this id was already sent)', () => pm.expect([200, 201]).to.include(pm.response.code));",
+                  "const j = pm.response.json();",
+                  "pm.test('returns orderId', () => {",
+                  "  pm.expect(j.success).to.eql(true);",
+                  "  pm.expect(j.data.orderId).to.be.a('string');",
+                  "});",
+                  "pm.collectionVariables.set('lastOrderId', j.data && j.data.orderId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{orderKey}}" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-LazyChat-Domain", "value": "lazychat.io" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": {{lazychatOrderId}},\n  \"deliveryCharge\": \"0\",\n  \"contact\": {\n    \"name\": \"Test Customer\",\n    \"phone\": \"01700000000\",\n    \"address\": \"Gulshan, Dhaka\"\n  },\n  \"total_price\": 1198,\n  \"note\": \"This order was placed by LazyChat AI. Please, review and reconfirm order details before processing.\",\n  \"payment_method\": \"cash_on_delivery\",\n  \"payment_status\": \"unpaid\",\n  \"line_items\": [\n    {\n      \"product_id\": \"2930\",\n      \"sku\": \"{{sku}}\",\n      \"variation_id\": \"2930\",\n      \"name\": \"Test product\",\n      \"price\": 599,\n      \"quantity\": 1,\n      \"image\": \"imageurl\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "orders"]
+            },
+            "description": "Creates a cash-on-delivery order. Prices/delivery are recomputed from the catalog. Run it twice with the same id: the second answer is 200 'Order already exists.' with the same orderId."
+          }
+        },
+        {
+          "name": "POST order - same id again (expect 200, same orderId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 (idempotent)', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('same order returned, no duplicate', () => pm.expect(j.data.orderId).to.eql(pm.collectionVariables.get('lastOrderId')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{orderKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": {{lazychatOrderId}},\n  \"contact\": { \"name\": \"Test Customer\", \"phone\": \"01700000000\", \"address\": \"Gulshan, Dhaka\" },\n  \"payment_method\": \"cash_on_delivery\",\n  \"line_items\": [ { \"sku\": \"{{sku}}\", \"quantity\": 1 } ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "orders"]
+            },
+            "description": "Run AFTER the request above (needs the same lazychatOrderId)."
+          }
+        },
+        {
+          "name": "POST order - outside Dhaka address (different delivery charge)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('2xx', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{orderKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"{{lazychatOrderId}}-ctg\",\n  \"contact\": { \"name\": \"Test Customer\", \"phone\": \"+8801700000001\", \"address\": \"Agrabad, Chattogram\" },\n  \"payment_method\": \"cash_on_delivery\",\n  \"line_items\": [ { \"sku\": \"{{sku}}\", \"quantity\": 1 } ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "orders"]
+            },
+            "description": "Address has no 'Dhaka' so the city becomes 'Outside Dhaka' (higher shipping). Phone +880... is normalised to 01...."
+          }
+        },
+        {
+          "name": "POST order - NO key (expect 401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('401 without key', () => pm.response.to.have.status(401));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{ \"id\": 1 }" },
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "orders"]
+            }
+          }
+        },
+        {
+          "name": "POST order - products key must NOT work (expect 401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('401: product key does not open the order API', () => pm.response.to.have.status(401));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{productsKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{ \"id\": 1 }" },
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "orders"]
+            }
+          }
+        },
+        {
+          "name": "POST order - empty line_items (expect 400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 invalid payload', () => pm.response.to.have.status(400));",
+                  "pm.test('error body has errorSources', () => pm.expect(pm.response.json()).to.have.property('errorSources'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{orderKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": 9002,\n  \"contact\": { \"name\": \"Test Customer\", \"phone\": \"01700000000\", \"address\": \"Gulshan, Dhaka\" },\n  \"payment_method\": \"cash_on_delivery\",\n  \"line_items\": []\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "orders"]
+            }
+          }
+        },
+        {
+          "name": "POST order - unknown SKU (expect 400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 unavailable product', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{orderKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": 9003,\n  \"contact\": { \"name\": \"Test Customer\", \"phone\": \"01700000000\", \"address\": \"Gulshan, Dhaka\" },\n  \"payment_method\": \"cash_on_delivery\",\n  \"line_items\": [ { \"sku\": \"NO-SUCH-SKU-123\", \"quantity\": 1 } ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "orders"]
+            }
+          }
+        },
+        {
+          "name": "POST order - unsupported payment method (expect 400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('400 only COD supported', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{orderKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": 9004,\n  \"contact\": { \"name\": \"Test Customer\", \"phone\": \"01700000000\", \"address\": \"Gulshan, Dhaka\" },\n  \"payment_method\": \"bkash\",\n  \"line_items\": [ { \"sku\": \"{{sku}}\", \"quantity\": 1 } ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/lazychat/orders",
+              "host": ["{{baseUrl}}"],
+              "path": ["lazychat", "orders"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

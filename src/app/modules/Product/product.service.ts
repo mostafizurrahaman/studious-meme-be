@@ -12,6 +12,10 @@ import { TGetAllProductQueryType } from './product.validation';
 import mongoose, { PipelineStage, Types } from 'mongoose';
 import { toPositiveNumber } from '../../utils/toPositiveNumber';
 import { isSlug } from '../../utils/isSlug';
+import {
+  notifyProductChanged,
+  notifyProductDeleted,
+} from '../Lazychat/lazychat.sync';
 
 type ProductSort = Record<string, 1 | -1>;
 
@@ -424,7 +428,7 @@ const createProductIntoDB = async (
       normalizeSellingUnit(payload.sellingUnit) ?? DEFAULT_SELLING_UNIT;
     const createPayload: Record<string, unknown> = { ...payload, sellingUnit };
 
-    return ProductModel.create({
+    const created = await ProductModel.create({
       ...createPayload,
       slug: normalizeSlug(String(payload.slug ?? payload.title ?? '')),
       images,
@@ -434,6 +438,10 @@ const createProductIntoDB = async (
       subCategoryName: subCategoryDoc.name,
       brandName: brandDoc.name,
     });
+
+    notifyProductChanged(created._id);
+
+    return created;
   } catch (error) {
     await Promise.all(uploadedImages.map(url => deleteImageByUrl(url)));
 
@@ -1427,6 +1435,8 @@ const updateProductIntoDB = async (
       await Promise.allSettled(removedImages.map(url => deleteImageByUrl(url)));
     }
 
+    notifyProductChanged(updated._id);
+
     return updated;
   } catch (error) {
     await Promise.all(uploadedImages.map(url => deleteImageByUrl(url)));
@@ -1449,6 +1459,8 @@ const deleteProductFromDB = async (slug: string) => {
   if (!product) {
     throw new AppError(httpStatus.NOT_FOUND, 'Product not found!');
   }
+
+  notifyProductDeleted(product._id);
 
   return product;
 };
@@ -1835,6 +1847,8 @@ const restoreProductFromDB = async (id: string) => {
       'Product not found in trash or already restored!',
     );
   }
+
+  notifyProductChanged(product._id);
 
   return product;
 };
