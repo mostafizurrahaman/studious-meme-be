@@ -10,31 +10,35 @@ import {
 } from '../modules/AuditLog/auditLog.interface';
 
 // Helper to sanitize sensitive fields from logged payloads
-const sanitizeDetails = (data: unknown): Record<string, any> | undefined => {
+export const sanitizeDetails = (
+  data: unknown,
+): Record<string, unknown> | undefined => {
   if (!data || typeof data !== 'object') return undefined;
 
+  // Lowercase: keys are lowercased before the lookup
   const sensitiveKeys = new Set([
     'password',
-    'oldPassword',
-    'newPassword',
-    'confirmPassword',
+    'oldpassword',
+    'newpassword',
+    'confirmpassword',
     'token',
-    'accessToken',
-    'refreshToken',
+    'accesstoken',
+    'refreshtoken',
+    'resetpasswordtoken',
     'otp',
     'secret',
-    'creditCard',
+    'creditcard',
     'cvv',
   ]);
 
   try {
     const clone = JSON.parse(JSON.stringify(data));
-    const cleanObject = (obj: Record<string, any>) => {
+    const cleanObject = (obj: Record<string, unknown>) => {
       for (const key of Object.keys(obj)) {
         if (sensitiveKeys.has(key.toLowerCase())) {
           obj[key] = '[REDACTED]';
         } else if (obj[key] && typeof obj[key] === 'object') {
-          cleanObject(obj[key]);
+          cleanObject(obj[key] as Record<string, unknown>);
         }
       }
     };
@@ -68,7 +72,7 @@ export const inferModuleFromPath = (path: string): TAuditModule => {
 export const inferActionFromRequest = (
   method: string,
   path: string,
-  body?: Record<string, any>,
+  body?: Record<string, unknown>,
 ): TAuditAction => {
   const p = path.toLowerCase();
 
@@ -174,7 +178,7 @@ export const auditLogger = (
       }
 
       // 1. Try to get user from req.user (populated by auth middleware)
-      let user = (req as any).user;
+      let user = req.user as unknown as JwtPayload | undefined;
 
       // 2. If req.user is missing but an authorization token was sent, decode it
       if (!user && req.headers.authorization) {

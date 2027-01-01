@@ -41,7 +41,7 @@ export interface IAuditLog {
   statusCode: number;
   ipAddress?: string;
   userAgent?: string;
-  details?: Record<string, any>;
+  details?: Record<string, unknown>;
   timestamp: Date;
   createdAt?: Date;
   updatedAt?: Date;

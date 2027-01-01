@@ -4,7 +4,6 @@ import {
   adminLimiter,
   auth,
   burstProtection,
-  duplicateSubmissionGuard,
   validateRequest,
 } from '../../middlewares';
 import { ROLE } from '../User/user.constant';
@@ -27,7 +26,6 @@ router
     auth(ROLE.USER, ROLE.ADMIN, ROLE.SUPER_ADMIN, ROLE.MODERATOR),
     actionLimiter,
     burstProtection('action', 10_000, 12),
-    duplicateSubmissionGuard(),
     validateRequest(CartValidation.cartAddSchema),
     CartController.addCartItem,
   )

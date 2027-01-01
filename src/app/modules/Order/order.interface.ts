@@ -36,6 +36,11 @@ export interface IOrderItemSnapshot {
   lineTotal: number;
 }
 
+export interface IOrderStockLine {
+  product: Types.ObjectId;
+  quantity: number;
+}
+
 export interface IOrderCustomerInfo {
   name: string;
   phone: string;
@@ -86,6 +91,8 @@ export interface IOrder extends Document {
   gatewayUrl?: string;
   trackingData?: IOrderTrackingData;
   purchaseTrackedAt?: Date;
+  reservedStock?: IOrderStockLine[];
+  stockReleasedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import colors from 'colors';
 import { ProductModel } from './modules/Product/product.model';
 import { deleteImageByUrl } from './lib';
+import { PaymentService } from './modules/Payment/payment.service';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -52,6 +53,24 @@ export const initCronJobs = () => {
     console.log(colors.cyan('[CRON] Running daily trash cleanup task...'));
     await cleanupExpiredTrashProducts();
   });
+
+  // Every 10 minutes: return the stock of orders that were never paid
+  cron.schedule(
+    '*/10 * * * *',
+    async () => {
+      try {
+        const expired = await PaymentService.expireUnpaidOrders();
+        if (expired > 0) {
+          console.log(
+            colors.yellow(`[CRON] Cancelled ${expired} unpaid order(s).`),
+          );
+        }
+      } catch (error) {
+        console.error(colors.red('[CRON] Error expiring orders:'), error);
+      }
+    },
+    { noOverlap: true },
+  );
 
   console.log(
     colors.cyan('[CRON] Daily 30-day trash cleanup cron job scheduled.'),

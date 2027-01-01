@@ -51,7 +51,7 @@ const verifyPortPosPayment = asyncHandler(async (req, res) => {
 const refundPortPosPayment = asyncHandler(async (req, res) => {
   const result = await PaymentService.refundPayment(
     getSingleParam(req.params.orderId),
-    req.body.amount,
+    req.body?.amount,
   );
 
   sendResponse(res, {

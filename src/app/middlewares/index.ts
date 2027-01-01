@@ -1,5 +1,6 @@
 import auth from './auth';
 import { auditLogger } from './auditLogger';
+import { monitorAuth } from './monitorAuth';
 import {
   validateRequest,
   validateRequestFromFormData,
@@ -11,6 +12,7 @@ import {
   burstProtection,
   duplicateSubmissionGuard,
   globalLimiter,
+  monitorLimiter,
   paymentLimiter,
   paymentWebhookGuard,
   publicLimiter,
@@ -25,6 +27,8 @@ export {
   burstProtection,
   duplicateSubmissionGuard,
   globalLimiter,
+  monitorAuth,
+  monitorLimiter,
   paymentLimiter,
   paymentWebhookGuard,
   publicLimiter,

@@ -10,7 +10,12 @@ import os from 'os';
 import path from 'path';
 import config from './app/config';
 import serverHomePage, { getMonitorStats } from './app/helpers/serverHomePage';
-import { auditLogger, globalLimiter } from './app/middlewares';
+import {
+  auditLogger,
+  globalLimiter,
+  monitorAuth,
+  monitorLimiter,
+} from './app/middlewares';
 
 // import { migrateOldImagesToCloudinary } from './app/scripts/migrateOldImagesToCloudinary';
 import { responseTimeLogger } from './app/middlewares/logger';
@@ -211,12 +216,12 @@ app.get('/info', (req: Request, res: Response) => {
   });
 });
 
-app.get('/monitor', async (req: Request, res: Response) => {
+app.get('/monitor', monitorLimiter, monitorAuth, async (req: Request, res: Response) => {
   const htmlContent = await serverHomePage();
   res.send(htmlContent);
 });
 
-app.get('/monitor/data', (req: Request, res: Response) => {
+app.get('/monitor/data', monitorLimiter, monitorAuth, (req: Request, res: Response) => {
   const data = getMonitorStats();
   res.json(data);
 });

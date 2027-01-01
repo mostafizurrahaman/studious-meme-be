@@ -1659,7 +1659,7 @@ const getTrashProductsFromDB = async (query: Record<string, unknown> = {}) => {
 
   // Sorting
   const sortValue = getString(sort);
-  let sortStage: Record<string, any> = {};
+  let sortStage: Record<string, 1 | -1>;
 
   if (sortValue === 'price-asc') {
     sortStage = { price: 1, deletedAt: -1, _id: -1 };
