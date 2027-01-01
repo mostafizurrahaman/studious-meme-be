@@ -31,7 +31,7 @@ router
     auth(ROLE.USER, ROLE.ADMIN, ROLE.SUPER_ADMIN),
     actionLimiter,
     burstProtection('action', 10_000, 12),
-    duplicateSubmissionGuard(),
+    duplicateSubmissionGuard(10_000),
     validateRequest(OrderValidation.createOrderSchema),
     OrderController.createOrder,
   );

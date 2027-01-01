@@ -7,7 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import mongoose from 'mongoose';
 import config from '../app/config';
-import { ProductModel, type IProduct } from '../app/modules/Product/product.model';
+import { ProductModel } from '../app/modules/Product/product.model';
 
 interface IImageCheckResult {
   ok: boolean;

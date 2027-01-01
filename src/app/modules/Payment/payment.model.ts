@@ -29,6 +29,8 @@ const paymentSchema = new Schema<IPayment>(
     rawIpnPayload: { type: Schema.Types.Mixed },
     rawVerifyResponse: { type: Schema.Types.Mixed },
     gatewayPayload: { type: Schema.Types.Mixed },
+    invoiceCreatedAt: { type: Date },
+    refundedAmount: { type: Number, min: 0 },
     paidAt: { type: Date },
     failedAt: { type: Date },
   },

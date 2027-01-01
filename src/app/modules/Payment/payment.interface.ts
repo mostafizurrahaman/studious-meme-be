@@ -24,6 +24,8 @@ export interface IPayment extends Document {
   rawIpnPayload?: Record<string, unknown>;
   rawVerifyResponse?: Record<string, unknown>;
   gatewayPayload?: Record<string, unknown>;
+  invoiceCreatedAt?: Date;
+  refundedAmount?: number;
   paidAt?: Date;
   failedAt?: Date;
 

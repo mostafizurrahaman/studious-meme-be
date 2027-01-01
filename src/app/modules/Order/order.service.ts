@@ -1,4 +1,5 @@
 import httpStatus from 'http-status';
+import type { Types } from 'mongoose';
 import {
   AppError,
   sendOrderConfirmationEmail,
@@ -9,6 +10,7 @@ import { IUser } from '../User/user.interface';
 import { ProductModel } from '../Product/product.model';
 import { notifyProductChangedBySku } from '../Lazychat/lazychat.sync';
 import { OrderModel } from './order.model';
+import { OrderStock } from './order.stock';
 import {
   IOrderItemSnapshot,
   IOrderTrackingData,
@@ -18,7 +20,11 @@ import {
   TPaymentMethodInput,
   TPaymentStatus,
 } from './order.interface';
-import { normalizePaymentMethod, resolveWeightKg } from './order.utils';
+import {
+  canChangeOrderStatus,
+  normalizePaymentMethod,
+  resolveWeightKg,
+} from './order.utils';
 import { COD_REASONS } from './order.constants';
 import { TrackingService } from '../Tracking/tracking.service';
 import { CouponService } from '../Coupon/coupon.service';
@@ -55,7 +61,7 @@ export type CreateOrderOptions = {
 };
 
 type ProductForCheckout = {
-  _id: unknown;
+  _id: Types.ObjectId;
   sku: string;
   title: string;
   slug: string;
@@ -416,6 +422,10 @@ const createOrderIntoDB = async (
       paymentStatus,
       status: orderStatus,
       trackingData: payload.trackingData,
+      reservedStock: updatedStocks.map(({ sku, quantity }) => ({
+        product: productMap.get(sku)!._id,
+        quantity,
+      })),
     });
 
     if (normalizedPaymentMethod === 'CASH_ON_DELIVERY') {
@@ -566,15 +576,43 @@ const updateOrderStatusIntoDB = async (
   orderId: string,
   status: TOrderStatus,
 ) => {
-  const order = await OrderModel.findOneAndUpdate(
-    { orderId },
-    { status },
-    { returnDocument: 'after', runValidators: true },
-  ).lean();
+  const current = await OrderModel.findOne({ orderId }).lean();
 
-  if (!order) {
+  if (!current) {
     throw new AppError(httpStatus.NOT_FOUND, 'Order not found!');
   }
+
+  // Saving the same status again must not re-send the SMS
+  if (current.status === status) {
+    return current;
+  }
+
+  if (!canChangeOrderStatus(current.status, status)) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      `Order status cannot be changed from ${current.status} to ${status}.`,
+    );
+  }
+
+  // Filtering on the status we just checked makes concurrent updates safe
+  const unchanged = { status: current.status };
+  const updated =
+    status === 'CANCELLED'
+      ? await OrderStock.cancelOrder(orderId, {}, unchanged)
+      : await OrderModel.findOneAndUpdate(
+          { orderId, ...unchanged },
+          { status },
+          { returnDocument: 'after', runValidators: true },
+        ).lean();
+
+  if (!updated) {
+    throw new AppError(
+      httpStatus.CONFLICT,
+      'This order was just updated by someone else. Please reload and try again.',
+    );
+  }
+
+  const order = { ...updated, status };
 
   void sendOrderStatusSms(
     normalizePhone(order.customer?.phone) ?? order.customer?.phone,

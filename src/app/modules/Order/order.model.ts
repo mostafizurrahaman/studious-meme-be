@@ -3,6 +3,7 @@ import {
   IOrder,
   IOrderCustomerInfo,
   IOrderItemSnapshot,
+  IOrderStockLine,
   IOrderTrackingData,
 } from './order.interface';
 import { SHIPPING_ZONE } from './order.constants';
@@ -46,6 +47,14 @@ const orderTrackingSchema = new Schema<IOrderTrackingData>(
     clientIp: { type: String },
     userAgent: { type: String },
     eventSourceUrl: { type: String },
+  },
+  { _id: false },
+);
+
+const orderStockLineSchema = new Schema<IOrderStockLine>(
+  {
+    product: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
+    quantity: { type: Number, required: true },
   },
   { _id: false },
 );
@@ -119,6 +128,9 @@ const orderSchema = new Schema<IOrder>(
     trackingData: { type: orderTrackingSchema },
     // Set atomically when the server-side Purchase event is claimed (fire once)
     purchaseTrackedAt: { type: Date },
+    // Stock actually taken by this order (see order.stock.ts). Absent on older orders.
+    reservedStock: { type: [orderStockLineSchema], default: undefined },
+    stockReleasedAt: { type: Date },
   },
   { timestamps: true, versionKey: false },
 );

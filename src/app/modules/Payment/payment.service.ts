@@ -1,4 +1,5 @@
 import httpStatus from 'http-status';
+import type { Types } from 'mongoose';
 import { AppError } from '../../utils';
 import config from '../../config';
 import { IUser } from '../User/user.interface';
@@ -6,11 +7,17 @@ import UserModel from '../User/user.model';
 import { Payment } from './payment.model';
 import { OrderModel } from '../Order/order.model';
 import { OrderService } from '../Order/order.service';
+import { OrderStock } from '../Order/order.stock';
 import { PortPosService } from './portpos.service';
 import { sendOrderConfirmationEmail, sendOrderStatusSms } from '../../utils';
 import { normalizePhone } from '../User/user.identifier';
 import { TrackingService } from '../Tracking/tracking.service';
 import { CartService } from '../Cart/cart.service';
+import {
+  isInvoiceReusable,
+  isSameAmount,
+  resolveInvoiceStatus,
+} from './payment.utils';
 
 type PortPosInitiationResult = {
   orderId: string;
@@ -22,16 +29,21 @@ type PortPosInitiationResult = {
 type GatewayPayload = Record<string, unknown>;
 
 type PaymentRecordLike = {
-  _id: unknown;
+  _id: Types.ObjectId;
   invoiceId?: string;
   transactionId: string;
   gatewayUrl?: string;
   paymentUrl?: string;
   status: string;
+  amount: number;
+  order: Types.ObjectId;
+  refundedAmount?: number;
+  invoiceCreatedAt?: Date;
+  createdAt?: Date;
 };
 
 type PortPosOrderLean = {
-  _id: unknown;
+  _id: Types.ObjectId;
   orderId: string;
   user: unknown;
   items: Array<{
@@ -109,14 +121,6 @@ const normalizeAmount = (value: number | string | undefined) => {
   return Number.isFinite(amount) ? amount : 0;
 };
 
-const isSuccessStatus = (status: string) =>
-  ['PAID', 'SUCCESS', 'VALID', 'VALIDATED', 'COMPLETED'].includes(status);
-
-const isFailureStatus = (status: string) =>
-  ['FAILED', 'FAIL', 'CANCELLED', 'CANCELED', 'VOID', 'EXPIRED'].includes(
-    status,
-  );
-
 const getInvoiceIdFromPayload = (payload: GatewayPayload) => {
   const candidate =
     payload.invoice_id ??
@@ -126,20 +130,8 @@ const getInvoiceIdFromPayload = (payload: GatewayPayload) => {
   return typeof candidate === 'string' ? candidate : '';
 };
 
-const getAmountFromPayload = (payload: GatewayPayload) => {
-  const candidate =
-    payload.amount ??
-    (payload.order as { amount?: unknown } | undefined)?.amount;
-  return normalizeAmount(candidate as number | string | undefined);
-};
-
-const getStatusFromPayload = (payload: GatewayPayload) => {
-  const candidate =
-    payload.status ??
-    (payload.billing as { gateway?: { status?: unknown } } | undefined)?.gateway
-      ?.status;
-  return typeof candidate === 'string' ? candidate.toUpperCase() : '';
-};
+const getOrderAmount = (order: PortPosOrderLean) =>
+  normalizeAmount(order.payableAmount ?? order.totalAmount ?? order.total);
 
 const getReferenceFromPayload = (payload: GatewayPayload) => {
   const candidate =
@@ -192,25 +184,53 @@ const initiatePortPosPayment = async (
     throw new AppError(httpStatus.BAD_REQUEST, 'This order is already paid.');
   }
 
-  const existingPayment = await Payment.findOne({ order: String(order._id) })
+  const existingPayment = (await Payment.findOne({ order: order._id })
     .sort({ createdAt: -1 })
-    .lean();
-  if (
-    existingPayment &&
-    existingPayment.invoiceId &&
-    ['INITIATED', 'PAID'].includes(existingPayment.status)
-  ) {
-    return {
-      orderId,
-      invoiceId: existingPayment.invoiceId,
-      paymentUrl:
-        existingPayment.paymentUrl || existingPayment.gatewayUrl || '',
-      transactionId: existingPayment.transactionId,
-    };
+    .lean()) as PaymentRecordLike | null;
+
+  if (existingPayment?.invoiceId && existingPayment.status === 'INITIATED') {
+    if (
+      order.status === 'PENDING_PAYMENT' &&
+      isInvoiceReusable(
+        existingPayment.invoiceCreatedAt ?? existingPayment.createdAt,
+      )
+    ) {
+      return {
+        orderId,
+        invoiceId: existingPayment.invoiceId,
+        paymentUrl:
+          existingPayment.paymentUrl || existingPayment.gatewayUrl || '',
+        transactionId: existingPayment.transactionId,
+      };
+    }
+
+    // The old invoice may have been paid without us hearing about it: never
+    // ask the customer to pay a second time.
+    const settled = await settleInvoice(order, existingPayment, {}, false);
+    if (settled === 'PAID') {
+      throw new AppError(httpStatus.BAD_REQUEST, 'This order is already paid.');
+    }
+    if (settled === 'UNKNOWN') {
+      throw new AppError(
+        httpStatus.CONFLICT,
+        'Your last payment is still being checked. Please contact us before paying again.',
+      );
+    }
   }
 
-  const transactionId =
-    order.transactionId ?? `PORTPOS-${order.orderId}-${Date.now()}`;
+  const fresh = await OrderModel.findOne({ orderId }).select('status').lean();
+  if (fresh?.status === 'CANCELLED') {
+    await OrderStock.reopenForPayment(orderId);
+  } else if (fresh?.status !== 'PENDING_PAYMENT') {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      'This order is not waiting for payment.',
+    );
+  }
+
+  // One payment record per attempt, so a late notification for an older
+  // invoice still finds its own record.
+  const transactionId = `PORTPOS-${order.orderId}-${Date.now()}`;
 
   const paymentRecord = await Payment.findOneAndUpdate(
     { transactionId },
@@ -239,6 +259,9 @@ const initiatePortPosPayment = async (
         error instanceof Error ? { message: error.message } : undefined,
     });
 
+    // Without an invoice the order cannot be paid: give the stock back
+    await OrderStock.cancelOrder(orderId, { paymentStatus: 'FAILED' });
+
     throw error;
   }
 
@@ -246,6 +269,7 @@ const initiatePortPosPayment = async (
     { _id: paymentRecord?._id },
     {
       invoiceId: createdInvoice.invoiceId,
+      invoiceCreatedAt: new Date(),
       paymentUrl: createdInvoice.paymentUrl,
       gatewayUrl: createdInvoice.paymentUrl,
       rawInitResponse: createdInvoice.rawResponse as Record<string, unknown>,
@@ -288,46 +312,52 @@ const finalizePaymentFromGateway = async (
   payload: GatewayPayload,
   verifiedResponse: Record<string, unknown>,
   finalStatus: 'PAID' | 'FAILED' | 'CANCELLED',
+  notifyFailure = true,
 ) => {
-  const status = finalStatus === 'PAID' ? 'PAID' : finalStatus;
   const orderStatus = finalStatus === 'PAID' ? 'CONFIRMED' : 'CANCELLED';
-  const shouldSendConfirmationEmail =
-    finalStatus === 'PAID' &&
-    !(order.paymentStatus === 'PAID' && order.status === 'CONFIRMED');
 
   if (payment) {
     await Payment.findByIdAndUpdate(payment._id, {
-      status,
+      status: finalStatus,
       rawIpnPayload: payload,
       rawVerifyResponse: verifiedResponse,
       gatewayPayload: verifiedResponse,
-      paidAt: finalStatus === 'PAID' ? new Date() : undefined,
-      failedAt: finalStatus === 'PAID' ? undefined : new Date(),
-      invoiceId: getInvoiceIdFromPayload(payload) || payment.invoiceId,
-      gatewayUrl: payment.gatewayUrl,
+      ...(finalStatus === 'PAID'
+        ? { paidAt: new Date() }
+        : { failedAt: new Date() }),
     });
   }
 
-  await OrderService.updateOrderPaymentIntoDB(order.orderId, {
-    paymentStatus: finalStatus,
-    status: orderStatus,
-    paymentGateway: 'PORTPOS',
-    invoiceId:
-      getInvoiceIdFromPayload(payload) || payment?.invoiceId || order.invoiceId,
-    ...(payment?._id || order.paymentId
-      ? { paymentId: String(payment?._id ?? order.paymentId) }
-      : {}),
-    transactionId: payment?.transactionId || order.transactionId || '',
-  });
+  let isFirstTransition = false;
 
   if (finalStatus === 'PAID') {
+    const previous = await OrderStock.markOrderPaid(order.orderId, {
+      paymentGateway: 'PORTPOS',
+      ...(payment
+        ? {
+            invoiceId: payment.invoiceId,
+            paymentId: payment._id,
+            transactionId: payment.transactionId,
+          }
+        : {}),
+    });
+    isFirstTransition = previous !== null;
+
     // Idempotent (claimed atomically per order), so repeat IPNs are safe
     void TrackingService.trackPurchase(order.orderId);
+  } else if (!payment?.invoiceId || payment.invoiceId === order.invoiceId) {
+    // An older invoice failing must not cancel an order with a newer one
+    const previous = await OrderStock.cancelOrder(
+      order.orderId,
+      { paymentStatus: finalStatus },
+      { status: 'PENDING_PAYMENT', paymentStatus: 'UNPAID' },
+    );
+    isFirstTransition = previous !== null;
   }
 
   // Only on the first transition, so repeat IPNs never re-send the SMS or
   // remove items the customer added again later
-  if (shouldSendConfirmationEmail) {
+  if (isFirstTransition && finalStatus === 'PAID') {
     await CartService.removeOrderedItemsFromCart(
       order.user,
       order.items.map(item => item.product),
@@ -339,10 +369,7 @@ const finalizePaymentFromGateway = async (
       order.orderId,
       order.total,
     );
-  } else if (
-    finalStatus !== 'PAID' &&
-    !(order.paymentStatus === finalStatus && order.status === 'CANCELLED')
-  ) {
+  } else if (isFirstTransition && notifyFailure) {
     void sendOrderStatusSms(
       normalizePhone(order.customer.phone) ?? order.customer.phone,
       'PAYMENT_FAILED',
@@ -350,7 +377,7 @@ const finalizePaymentFromGateway = async (
     );
   }
 
-  if (shouldSendConfirmationEmail) {
+  if (isFirstTransition && finalStatus === 'PAID') {
     const recipientEmail = await resolveOrderNotificationEmail(order);
 
     if (recipientEmail) {
@@ -394,123 +421,148 @@ const finalizePaymentFromGateway = async (
   };
 };
 
-// 3. handlePortPosIpn
-const handlePortPosIpn = async (payload: GatewayPayload) => {
-  requirePortPosConfig();
+// Older orders can have an invoice without a payment record
+const createMissingPayment = async (
+  order: PortPosOrderLean,
+  invoiceId: string,
+) =>
+  (await Payment.findOneAndUpdate(
+    { invoiceId },
+    {
+      $setOnInsert: {
+        ...buildPaymentRecordPayload(
+          order,
+          order.transactionId || `PORTPOS-${order.orderId}`,
+        ),
+        invoiceId,
+      },
+    },
+    { upsert: true, returnDocument: 'after', runValidators: true },
+  ).lean()) as PaymentRecordLike;
 
-  const invoiceId = getInvoiceIdFromPayload(payload);
-  const amount = getAmountFromPayload(payload);
-  const reference = getReferenceFromPayload(payload);
+type SettledStatus = ReturnType<typeof resolveInvoiceStatus>;
 
-  if (!invoiceId || !amount) {
-    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid PortPOS IPN payload.');
-  }
+/**
+ * Asks PortPos for the real state of an invoice and applies it to its order.
+ * Everything is checked against our own order, never against the caller's input.
+ */
+const settleInvoice = async (
+  order: PortPosOrderLean,
+  payment: PaymentRecordLike,
+  payload: GatewayPayload = {},
+  notifyFailure = true,
+): Promise<SettledStatus> => {
+  const invoiceId = payment.invoiceId ?? '';
+  const response = await PortPosService.verifyInvoice(invoiceId);
+  const reference = String(response.data?.reference ?? '');
+  const currency = String(response.data?.order?.currency ?? '').toUpperCase();
+  const status = resolveInvoiceStatus(
+    response.data?.order?.status,
+    response.data?.billing?.gateway?.status,
+  );
 
-  const verifiedResponse = await PortPosService.validateIpn(invoiceId, amount);
-  const verifiedData = verifiedResponse.data;
-  const verifiedOrderAmount = normalizeAmount(verifiedData?.order?.amount);
-  const verifiedCurrency = String(
-    verifiedData?.order?.currency ?? '',
-  ).toUpperCase();
-  const verifiedStatus = getStatusFromPayload({
-    ...payload,
-    status: verifiedData?.order?.status ?? payload.status,
-  });
-  const orderId = reference || String(verifiedData?.reference ?? '');
-
-  if (!orderId) {
+  if (reference && reference !== order.orderId) {
     throw new AppError(
       httpStatus.BAD_REQUEST,
-      'PortPOS IPN did not include an order reference.',
+      'PortPOS order reference mismatch detected.',
     );
   }
 
-  const order = (await OrderModel.findOne({
-    orderId,
-  }).lean()) as PortPosOrderLean | null;
-  if (!order) {
-    throw new AppError(httpStatus.NOT_FOUND, 'Order not found!');
-  }
-
-  let payment = (await Payment.findOne({
-    $or: [
-      { invoiceId },
-      { transactionId: order.transactionId },
-      { order: String(order._id) },
-    ],
-  }).sort({ createdAt: -1 })) as PaymentRecordLike | null;
-
-  if (!payment) {
-    payment = (await Payment.findOneAndUpdate(
-      { invoiceId },
-      {
-        user: order.user,
-        order: order._id,
-        amount,
-        currency: 'BDT',
-        status: 'INITIATED',
-        gateway: 'PORTPOS',
-        transactionId: order.transactionId || `PORTPOS-${order.orderId}`,
-        invoiceId,
-        rawIpnPayload: payload,
-        rawVerifyResponse: verifiedResponse,
-        gatewayPayload: verifiedResponse,
-      },
-      { upsert: true, returnDocument: 'after', runValidators: true },
-    )) as PaymentRecordLike | null;
-  }
-
-  if (payment?.status === 'PAID' || order.paymentStatus === 'PAID') {
-    return {
-      orderId: order.orderId,
-      invoiceId: payment?.invoiceId || invoiceId,
-      paymentStatus: 'PAID' as const,
-      orderStatus: order.status || 'CONFIRMED',
-    };
-  }
-
-  if (verifiedCurrency && verifiedCurrency !== 'BDT') {
+  if (currency && currency !== 'BDT') {
     throw new AppError(
       httpStatus.BAD_REQUEST,
       'PortPOS currency mismatch detected.',
     );
   }
 
-  if (verifiedOrderAmount && verifiedOrderAmount !== amount) {
+  if (status === 'UNKNOWN') {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[PortPos] invoice ${invoiceId} has an unknown status:`,
+      response.data?.order?.status,
+      response.data?.billing?.gateway?.status,
+    );
+  }
+
+  if (status === 'PENDING' || status === 'UNKNOWN') {
+    return status;
+  }
+
+  if (
+    status === 'PAID' &&
+    !isSameAmount(
+      normalizeAmount(response.data?.order?.amount),
+      getOrderAmount(order),
+    )
+  ) {
     throw new AppError(
       httpStatus.BAD_REQUEST,
       'PortPOS amount mismatch detected.',
     );
   }
 
-  if (
-    verifiedStatus &&
-    !isSuccessStatus(verifiedStatus) &&
-    !isFailureStatus(verifiedStatus)
-  ) {
-    throw new AppError(
-      httpStatus.BAD_REQUEST,
-      'PortPOS payment status is not valid.',
-    );
-  }
-
-  if (isSuccessStatus(verifiedStatus)) {
-    return finalizePaymentFromGateway(
-      order,
-      payment,
-      payload,
-      verifiedResponse as Record<string, unknown>,
-      'PAID',
-    );
-  }
-
-  return finalizePaymentFromGateway(
+  await finalizePaymentFromGateway(
     order,
     payment,
-    payload,
-    verifiedResponse as Record<string, unknown>,
-    isFailureStatus(verifiedStatus) ? 'FAILED' : 'CANCELLED',
+    { ...payload, invoice_id: invoiceId, reference: order.orderId, status },
+    response as Record<string, unknown>,
+    status,
+    notifyFailure,
   );
+
+  return status;
+};
+
+const isSettled = (order: PortPosOrderLean) =>
+  ['PAID', 'REFUNDED'].includes(order.paymentStatus);
+
+// 3. handlePortPosIpn
+const handlePortPosIpn = async (payload: GatewayPayload) => {
+  requirePortPosConfig();
+
+  const invoiceId = getInvoiceIdFromPayload(payload);
+  const reference = getReferenceFromPayload(payload);
+
+  if (!invoiceId) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Invalid PortPOS IPN payload.');
+  }
+
+  // The invoice decides which order this is. The reference in the payload is
+  // caller input and is only allowed to agree with it.
+  const payment = (await Payment.findOne({
+    invoiceId,
+  }).lean()) as PaymentRecordLike | null;
+  const order = (await OrderModel.findOne(
+    payment ? { _id: payment.order } : { invoiceId },
+  ).lean()) as PortPosOrderLean | null;
+
+  if (!order) {
+    throw new AppError(httpStatus.NOT_FOUND, 'Order not found!');
+  }
+
+  if (reference && reference !== order.orderId && reference !== invoiceId) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      'PortPOS order reference mismatch detected.',
+    );
+  }
+
+  if (!isSettled(order)) {
+    await settleInvoice(
+      order,
+      payment ?? (await createMissingPayment(order, invoiceId)),
+      payload,
+    );
+  }
+
+  const fresh = await OrderModel.findById(order._id).lean();
+
+  return {
+    orderId: order.orderId,
+    invoiceId,
+    paymentStatus: fresh?.paymentStatus ?? order.paymentStatus,
+    orderStatus: fresh?.status ?? order.status,
+  };
 };
 
 // 4. verifyPortPosPayment
@@ -526,107 +578,27 @@ const verifyPortPosPayment = async (user: IUser, orderId: string) => {
     throw new AppError(httpStatus.NOT_FOUND, 'Order not found!');
   }
 
-  let payment = (await Payment.findOne({
-    $or: [{ invoiceId: order.invoiceId }, { order: String(order._id) }],
-  }).sort({ createdAt: -1 })) as PaymentRecordLike | null;
+  const invoiceId = order.invoiceId;
 
-  if (!payment?.invoiceId && !order.invoiceId) {
+  if (!invoiceId) {
     throw new AppError(
       httpStatus.BAD_REQUEST,
       'PortPOS invoice not found for this order.',
     );
   }
 
-  const invoiceId = payment?.invoiceId || order.invoiceId || '';
-  const verifiedResponse = await PortPosService.verifyInvoice(invoiceId);
-  const verifiedData = verifiedResponse.data;
-  const verifiedAmount = normalizeAmount(verifiedData?.order?.amount);
-  const verifiedCurrency = String(
-    verifiedData?.order?.currency ?? '',
-  ).toUpperCase();
-  const verifiedStatus = String(
-    verifiedData?.order?.status ?? verifiedData?.billing?.gateway?.status ?? '',
-  ).toUpperCase();
-  const verifiedReference = String(verifiedData?.reference ?? '');
+  // A paid or refunded order is final: reloading the page must not change it
+  const verifiedStatus = isSettled(order)
+    ? order.paymentStatus
+    : await settleInvoice(
+        order,
+        ((await Payment.findOne({
+          invoiceId,
+        }).lean()) as PaymentRecordLike | null) ??
+          (await createMissingPayment(order, invoiceId)),
+      );
 
-  if (!payment && invoiceId) {
-    payment = (await Payment.findOneAndUpdate(
-      { invoiceId },
-      {
-        user: order.user,
-        order: order._id,
-        amount: normalizeAmount(
-          order.payableAmount ?? order.totalAmount ?? order.total,
-        ),
-        currency: order.currency ?? 'BDT',
-        status: 'INITIATED',
-        gateway: 'PORTPOS',
-        transactionId: order.transactionId || `PORTPOS-${order.orderId}`,
-        invoiceId,
-        rawVerifyResponse: verifiedResponse,
-        gatewayPayload: verifiedResponse,
-      },
-      { upsert: true, returnDocument: 'after', runValidators: true },
-    )) as PaymentRecordLike | null;
-  }
-
-  if (verifiedReference && verifiedReference !== order.orderId) {
-    throw new AppError(
-      httpStatus.BAD_REQUEST,
-      'PortPOS order reference mismatch detected.',
-    );
-  }
-
-  if (verifiedCurrency && verifiedCurrency !== 'BDT') {
-    throw new AppError(
-      httpStatus.BAD_REQUEST,
-      'PortPOS currency mismatch detected.',
-    );
-  }
-
-  if (
-    verifiedAmount &&
-    verifiedAmount !==
-      normalizeAmount(order.payableAmount ?? order.totalAmount ?? order.total)
-  ) {
-    throw new AppError(
-      httpStatus.BAD_REQUEST,
-      'PortPOS amount mismatch detected.',
-    );
-  }
-
-  if (isSuccessStatus(verifiedStatus)) {
-    await finalizePaymentFromGateway(
-      order,
-      payment,
-      {
-        invoice_id: invoiceId,
-        reference: order.orderId,
-        amount: verifiedAmount,
-        status: verifiedStatus,
-      },
-      verifiedResponse as Record<string, unknown>,
-      'PAID',
-    );
-  } else if (isFailureStatus(verifiedStatus)) {
-    await finalizePaymentFromGateway(
-      order,
-      payment,
-      {
-        invoice_id: invoiceId,
-        reference: order.orderId,
-        amount: verifiedAmount,
-        status: verifiedStatus,
-      },
-      verifiedResponse as Record<string, unknown>,
-      'FAILED',
-    );
-  }
-
-  const freshOrder = await OrderModel.findOne({
-    orderId,
-    user: user._id,
-  }).lean();
+  const freshOrder = await OrderModel.findOne({ orderId }).lean();
 
   return {
     orderId: order.orderId,
@@ -636,6 +608,63 @@ const verifyPortPosPayment = async (user: IUser, orderId: string) => {
     total: freshOrder?.total ?? order.total,
     verifiedStatus,
   };
+};
+
+// Orders hold stock while they wait for payment. Invoices expire after 60
+// minutes, so by now an unpaid order will not be paid through its invoice.
+const UNPAID_ORDER_TTL_MS = 90 * 60 * 1000;
+
+/** Cron: cancels abandoned PortPOS orders and returns their stock. */
+const expireUnpaidOrders = async () => {
+  if (!config.portpos.app_key || !config.portpos.secret_key) return 0;
+
+  const orders = (await OrderModel.find({
+    paymentMethod: 'PORTPOS',
+    status: 'PENDING_PAYMENT',
+    paymentStatus: 'UNPAID',
+    updatedAt: { $lte: new Date(Date.now() - UNPAID_ORDER_TTL_MS) },
+    // Only orders created since stock is tracked per order; older ones are
+    // left for staff to decide.
+    reservedStock: { $exists: true },
+  })
+    .sort({ updatedAt: 1 })
+    .limit(100)
+    .lean()) as PortPosOrderLean[];
+
+  let expired = 0;
+
+  for (const order of orders) {
+    try {
+      const payment = order.invoiceId
+        ? ((await Payment.findOne({
+            invoiceId: order.invoiceId,
+          }).lean()) as PaymentRecordLike | null)
+        : null;
+
+      // Ask the gateway first: the payment may have succeeded without an IPN.
+      // If it cannot answer, this throws and the order is retried next run.
+      const status = payment
+        ? await settleInvoice(order, payment, {}, false)
+        : 'PENDING';
+
+      // Never cancel an order whose payment state is not clear
+      if (status === 'PAID' || status === 'UNKNOWN') continue;
+
+      if (status === 'PENDING') {
+        await OrderStock.cancelOrder(
+          order.orderId,
+          { paymentStatus: 'CANCELLED' },
+          { status: 'PENDING_PAYMENT', paymentStatus: 'UNPAID' },
+        );
+      }
+      expired += 1;
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.error(`Could not expire order ${order.orderId}:`, error);
+    }
+  }
+
+  return expired;
 };
 
 // 5. refundPayment
@@ -650,31 +679,54 @@ const refundPayment = async (orderId: string, amount?: number) => {
   }
 
   const payment = (await Payment.findOne({
-    $or: [{ invoiceId: order.invoiceId }, { order: String(order._id) }],
-  }).sort({ createdAt: -1 })) as PaymentRecordLike | null;
-  if (!payment?.invoiceId) {
+    order: order._id,
+    status: 'PAID',
+  })
+    .sort({ createdAt: -1 })
+    .lean()) as PaymentRecordLike | null;
+  if (!payment?.invoiceId || order.paymentStatus !== 'PAID') {
     throw new AppError(
       httpStatus.BAD_REQUEST,
-      'PortPOS invoice not found for this order.',
+      'Only a paid PortPOS order can be refunded.',
+    );
+  }
+
+  const alreadyRefunded = payment.refundedAmount ?? 0;
+  const remaining = getOrderAmount(order) - alreadyRefunded;
+  const refundAmount = amount === undefined ? remaining : Number(amount);
+
+  if (
+    !Number.isFinite(refundAmount) ||
+    refundAmount <= 0 ||
+    refundAmount - remaining >= 0.01
+  ) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      `Refund amount must be between 0 and ${remaining}.`,
     );
   }
 
   const refundResponse = await PortPosService.refundPayment(
     payment.invoiceId,
-    amount ||
-      normalizeAmount(order.payableAmount ?? order.totalAmount ?? order.total),
+    refundAmount,
   );
+  const isFullRefund = isSameAmount(refundAmount, remaining);
 
   await Payment.findByIdAndUpdate(payment._id, {
-    status: 'REFUNDED',
-    rawVerifyResponse: refundResponse as Record<string, unknown>,
-    gatewayPayload: refundResponse as Record<string, unknown>,
+    $set: {
+      ...(isFullRefund ? { status: 'REFUNDED' } : {}),
+      gatewayPayload: refundResponse as Record<string, unknown>,
+    },
+    $inc: { refundedAmount: refundAmount },
   });
 
-  await OrderService.updateOrderPaymentIntoDB(order.orderId, {
-    paymentStatus: 'REFUNDED',
-    status: 'CANCELLED',
-  });
+  // After a partial refund the order stays paid and is still delivered
+  if (isFullRefund) {
+    await OrderService.updateOrderPaymentIntoDB(order.orderId, {
+      paymentStatus: 'REFUNDED',
+    });
+    await OrderStock.cancelOrder(order.orderId);
+  }
 
   return refundResponse;
 };
@@ -753,6 +805,7 @@ export const PaymentService = {
   initiatePortPosPayment,
   handlePortPosIpn,
   verifyPortPosPayment,
+  expireUnpaidOrders,
   refundPayment,
   getMyPaymentsFromDB,
   getAllPaymentsForAdminFromDB,

@@ -7,7 +7,6 @@ import { ProductModel } from '../Product/product.model';
 import {
   IHeroBanner,
   IHeroSection,
-  THeroBannerSlot,
 } from './heroSection.interface';
 import {
   deleteImageByUrl,
@@ -149,7 +148,7 @@ const getHomeContentFromDB = async (query: Record<string, unknown> = {}) => {
         .limit(30)
         .lean()
         .then(docs =>
-          docs.filter((p: any) => p.brand && p.category).slice(0, 10),
+          docs.filter(p => p.brand && p.category).slice(0, 10),
         ),
       ProductModel.find(activeProductFilter)
         .select(HOME_PRODUCT_FIELDS)
@@ -158,7 +157,7 @@ const getHomeContentFromDB = async (query: Record<string, unknown> = {}) => {
         .limit(50)
         .lean()
         .then(docs =>
-          docs.filter((p: any) => p.brand && p.category).slice(0, 20),
+          docs.filter(p => p.brand && p.category).slice(0, 20),
         ),
     ]);
 

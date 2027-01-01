@@ -1,46 +1,161 @@
+import { createHash } from 'crypto';
 import { type NextFunction, type Request, type Response } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import httpStatus from 'http-status';
+import jwt, { type JwtPayload } from 'jsonwebtoken';
 import config from '../config';
+import { normalizeEmail, normalizePhone } from '../modules/User/user.identifier';
 import { AppError } from '../utils';
 
 /*
-Temporary disable note:
-The Redis-backed rate limiting and anti-abuse logic is intentionally kept disabled here.
-Do not delete this file; uncomment/reinstate the real implementation later when requested.
+The storefront calls this API from the Next.js server, so every shopper shares
+that server's IP. Limits are therefore keyed by account (phone/email/user id),
+never by IP: an IP limit would lock out the whole site at once.
 
-Disabled pieces:
-- global/public/auth/action/admin/payment rate limiters
-- burst protection
-- duplicate submission guard
-- payment webhook IP allowlist guard (kept available, but not tied to rate limiting)
+Counters live in memory, which is correct for the single PM2 instance
+(ecosystem.config.js). Use a shared store before running more instances.
 */
 
-export const globalLimiter = (...args: [Request, Response, NextFunction]) =>
-  args[2]();
-export const publicLimiter = (...args: [Request, Response, NextFunction]) =>
-  args[2]();
-export const authLimiter = (...args: [Request, Response, NextFunction]) =>
-  args[2]();
-export const actionLimiter = (...args: [Request, Response, NextFunction]) =>
-  args[2]();
-export const adminLimiter = (...args: [Request, Response, NextFunction]) =>
-  args[2]();
-export const paymentLimiter = (...args: [Request, Response, NextFunction]) =>
-  args[2]();
+const MINUTE = 60 * 1000;
 
-export const duplicateSubmissionGuard =
-  (_windowMs?: number) =>
-  (...args: [Request, Response, NextFunction]) => {
-    void _windowMs;
-    return args[2]();
-  };
+const sha256 = (value: string) =>
+  createHash('sha256').update(value).digest('hex');
+
+const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+/** The account an unauthenticated auth request is about, or '' when unknown. */
+export const getAuthSubject = (req: Request): string => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+
+  const token = text(body.token) || text(body.resetPasswordToken);
+  if (token) {
+    const payload = jwt.decode(token) as JwtPayload | null;
+    return String(payload?._id ?? payload?.email ?? sha256(token));
+  }
+
+  // Signup is identified by its phone; the other routes by identifier ?? legacy key
+  const raw = req.route?.path === '/signup'
+    ? text(body.phone)
+    : text(body.identifier ?? body.userEmail ?? body.email);
+  if (!raw) return '';
+
+  return raw.includes('@')
+    ? (normalizeEmail(raw) ?? raw)
+    : (normalizePhone(raw) ?? raw);
+};
+
+const tooManyRequests = (
+  _req: Request,
+  _res: Response,
+  next: NextFunction,
+) => {
+  next(
+    new AppError(
+      httpStatus.TOO_MANY_REQUESTS,
+      'Too many requests, please try again later.',
+    ),
+  );
+};
+
+// Only failures count here, so a busy account is not locked out by normal use.
+const COUNT_FAILURES_ONLY = /\/(signin|verify-[a-z-]*otp)$/;
+
+// Login/OTP guessing and OTP SMS cost: 10 per account, per route, per 15 minutes
+export const authLimiter = rateLimit({
+  windowMs: 15 * MINUTE,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: (req) => !getAuthSubject(req),
+  // route.path, not the url: /SignIn and /signin/ are the same route
+  keyGenerator: (req) => `${req.route?.path}:${getAuthSubject(req)}`,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (req, res) =>
+    res.statusCode < 400 &&
+    COUNT_FAILURES_ONLY.test(String(req.route?.path)),
+  handler: tooManyRequests,
+});
+
+const createUserLimiter = (limit: number) =>
+  rateLimit({
+    windowMs: MINUTE,
+    limit,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    skip: (req) => !req.user?._id,
+    keyGenerator: (req) => String(req.user._id),
+    handler: tooManyRequests,
+  });
+
+// These must run after auth(), which sets req.user
+export const actionLimiter = createUserLimiter(120);
+export const adminLimiter = createUserLimiter(300);
+export const paymentLimiter = createUserLimiter(10);
+
+// Opened directly in a browser, so here the IP does identify the caller
+export const monitorLimiter = rateLimit({
+  windowMs: 15 * MINUTE,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => ipKeyGenerator(req.ip ?? 'unknown'),
+  handler: tooManyRequests,
+});
+
+const passThrough = (_req: Request, _res: Response, next: NextFunction) =>
+  next();
+
+// Anonymous catalog traffic all comes from the Next.js server IP (see above):
+// limit it at Cloudflare, where the real visitor IP is known.
+export const globalLimiter = passThrough;
+export const publicLimiter = passThrough;
+
+// Kept for the existing route definitions; the per-account limiters cover it.
 export const burstProtection =
-  (_scope?: string, _windowMs?: number, _maxBursts?: number) =>
-  (...args: [Request, Response, NextFunction]) => {
-    void _scope;
-    void _windowMs;
-    void _maxBursts;
-    return args[2]();
+  (_scope?: string, _windowMs?: number, _maxBursts?: number) => passThrough;
+
+const recentSubmissions = new Map<string, NodeJS.Timeout | null>();
+
+/**
+ * Rejects an identical request (same user, route and body) while the first one
+ * is running and for `holdMs` after it succeeds. A failed request can be
+ * retried immediately.
+ */
+export const duplicateSubmissionGuard =
+  (holdMs = 0) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    const key = sha256(
+      JSON.stringify([
+        req.method,
+        req.originalUrl.split('?')[0],
+        req.user?._id ? String(req.user._id) : req.ip,
+        req.body ?? null,
+      ]),
+    );
+
+    if (recentSubmissions.has(key)) {
+      next(
+        new AppError(
+          httpStatus.CONFLICT,
+          'Duplicate request detected. Please wait a moment before retrying.',
+        ),
+      );
+      return;
+    }
+
+    recentSubmissions.set(key, null);
+    res.once('close', () => {
+      if (holdMs > 0 && res.writableFinished && res.statusCode < 400) {
+        const timer = setTimeout(() => recentSubmissions.delete(key), holdMs);
+        timer.unref();
+        recentSubmissions.set(key, timer);
+      } else {
+        recentSubmissions.delete(key);
+      }
+    });
+
+    next();
   };
 
 const normalizeIp = (value: string) => value.replace(/^::ffff:/, '').trim();
@@ -56,283 +171,24 @@ const getClientIp = (req: Request) => {
   );
 };
 
+// Only a first filter: x-forwarded-for can be forged. What makes an IPN
+// trustworthy is the check against PortPos in PaymentService.handlePortPosIpn.
 export const paymentWebhookGuard = (
   req: Request,
   _res: Response,
   next: NextFunction,
 ) => {
-  if (req.method !== 'POST') {
-    next(
-      new AppError(
-        httpStatus.METHOD_NOT_ALLOWED,
-        'Webhook method not allowed.',
-      ),
-    );
-    return;
-  }
-
   const allowlist = config.portpos.webhook_ip_allowlist
     ? config.portpos.webhook_ip_allowlist
         .split(',')
         .map((ip) => normalizeIp(ip))
+        .filter(Boolean)
     : [];
 
-  if (allowlist.length > 0) {
-    const clientIp = getClientIp(req);
-
-    if (!allowlist.includes(clientIp)) {
-      next(
-        new AppError(httpStatus.FORBIDDEN, 'Webhook source is not allowed.'),
-      );
-      return;
-    }
+  if (allowlist.length > 0 && !allowlist.includes(getClientIp(req))) {
+    next(new AppError(httpStatus.FORBIDDEN, 'Webhook source is not allowed.'));
+    return;
   }
 
   next();
 };
-
-// import { createHash } from 'crypto';
-// import { type NextFunction, type Request, type Response } from 'express';
-// import rateLimit from 'express-rate-limit';
-// import { RedisStore } from 'rate-limit-redis';
-// import { createClient, type RedisClientType } from 'redis';
-// import httpStatus from 'http-status';
-// import config from '../config';
-// import AppError from '../utils/AppError';
-
-// type RateScope = 'global' | 'public' | 'auth' | 'action' | 'admin' | 'payment';
-
-// const redisClientFactory = (() => {
-//     let client: RedisClientType | null = null;
-//     let connectPromise: Promise<unknown> | null = null;
-
-//     return () => {
-//         if (!config.redis.url) {
-//             return null;
-//         }
-
-//         if (!client) {
-//             client = createClient({ url: config.redis.url });
-//             client.on('error', error => {
-//                 process.stderr.write(`Redis error: ${String(error)}\n`);
-//             });
-//         }
-
-//         if (!connectPromise) {
-//             connectPromise = client.connect().catch(error => {
-//                 connectPromise = null;
-//                 process.stderr.write(`Redis connect error: ${String(error)}\n`);
-//             });
-//         }
-
-//         return client;
-//     };
-// })();
-
-// const redisClient = redisClientFactory();
-
-// const redisStore = redisClient
-//     ? new RedisStore({
-//           sendCommand: (...args: string[]) => redisClient.sendCommand(args),
-//           prefix: config.redis.rateLimitPrefix,
-//       })
-//     : undefined;
-
-// const SUSPICIOUS_UA_PATTERNS = [
-//     /\bbot\b/i,
-//     /crawler/i,
-//     /spider/i,
-//     /curl/i,
-//     /wget/i,
-//     /python-requests/i,
-//     /axios/i,
-//     /postman/i,
-//     /insomnia/i,
-//     /httpclient/i,
-//     /libwww-perl/i,
-// ];
-
-// const getHeaderValue = (value: string | string[] | undefined) => {
-//     if (Array.isArray(value)) {
-//         return value[0] ?? '';
-//     }
-
-//     return value ?? '';
-// };
-
-// const normalizeIp = (value: string) => value.replace(/^::ffff:/, '');
-
-// const stripQuotes = (value: string) => value.replace(/^['"]|['"]$/g, '');
-
-// const getUserAgent = (req: Request) => getHeaderValue(req.headers['user-agent']).trim();
-
-// const isSuspiciousUserAgent = (userAgent: string) => {
-//     if (!userAgent) {
-//         return true;
-//     }
-
-//     return SUSPICIOUS_UA_PATTERNS.some(pattern => pattern.test(userAgent));
-// };
-
-// const getClientIdentity = (req: Request) => {
-//     const userId = req.user?._id ? String(req.user._id) : '';
-
-//     if (userId) {
-//         return `user:${userId}`;
-//     }
-
-//     const forwardedFor = getHeaderValue(req.headers['x-forwarded-for']).split(',')[0]?.trim();
-//     const ipAddress = normalizeIp(forwardedFor || req.ip || req.socket.remoteAddress || 'unknown');
-
-//     return `ip:${ipAddress}`;
-// };
-
-// const getRequestFingerprint = (req: Request) => {
-//     const body = req.body && typeof req.body === 'object' ? req.body : {};
-//     const payload = {
-//         method: req.method,
-//         path: req.originalUrl.split('?')[0],
-//         client: getClientIdentity(req),
-//         body,
-//     };
-
-//     return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-// };
-
-// const getAdaptiveLimit = (baseLimit: number, req: Request) => {
-//     if (!isSuspiciousUserAgent(getUserAgent(req))) {
-//         return baseLimit;
-//     }
-
-//     return Math.max(config.rateLimit.botPenaltyFloor, Math.floor(baseLimit / 5));
-// };
-
-// const getLimiterStore = () => {
-//     if (!redisStore) {
-//         throw new Error('REDIS_URL is required for production rate limiting.');
-//     }
-
-//     return redisStore;
-// };
-
-// const createLimiter = (scope: RateScope, windowMs: number, maxRequests: number) =>
-//     rateLimit({
-//         windowMs,
-//         limit: req => getAdaptiveLimit(maxRequests, req),
-//         standardHeaders: 'draft-7',
-//         legacyHeaders: false,
-//         skip: req => req.method === 'OPTIONS',
-//         keyGenerator: req => `${scope}:${getClientIdentity(req)}`,
-//         store: getLimiterStore(),
-//         handler: (_req, _res, next) => {
-//             next(new AppError(httpStatus.TOO_MANY_REQUESTS, 'Too many requests, please try again later.'));
-//         },
-//     });
-
-// const redisSafe = () => {
-//     if (!redisClient) {
-//         throw new Error('REDIS_URL is required for request protection.');
-//     }
-
-//     return redisClient;
-// };
-
-// const duplicateKey = (req: Request) => `dedup:${getRequestFingerprint(req)}`;
-// const burstKey = (req: Request, scope: RateScope) => `burst:${scope}:${getClientIdentity(req)}`;
-
-// const blockUntilTtlExpiry = (value: unknown) => {
-//     const ttl = Number(value);
-//     return Number.isFinite(ttl) ? ttl : 0;
-// };
-
-// export const globalLimiter = createLimiter(
-//     'global',
-//     config.rateLimit.globalWindowMs,
-//     config.rateLimit.globalMax,
-// );
-// export const publicLimiter = createLimiter(
-//     'public',
-//     config.rateLimit.publicWindowMs,
-//     config.rateLimit.publicMax,
-// );
-// export const authLimiter = createLimiter('auth', config.rateLimit.authWindowMs, config.rateLimit.authMax);
-// export const actionLimiter = createLimiter(
-//     'action',
-//     config.rateLimit.actionWindowMs,
-//     config.rateLimit.actionMax,
-// );
-// export const adminLimiter = createLimiter('admin', config.rateLimit.adminWindowMs, config.rateLimit.adminMax);
-// export const paymentLimiter = createLimiter(
-//     'payment',
-//     config.rateLimit.paymentWindowMs,
-//     config.rateLimit.paymentMax,
-// );
-
-// export const duplicateSubmissionGuard = (windowMs = config.rateLimit.duplicateWindowMs) => {
-//     return async (req: Request, _res: Response, next: NextFunction) => {
-//         try {
-//             const client = redisSafe();
-//             const key = duplicateKey(req);
-//             const result = await client.set(key, '1', { NX: true, PX: windowMs });
-
-//             if (result !== 'OK') {
-//                 next(
-//                     new AppError(
-//                         httpStatus.CONFLICT,
-//                         'Duplicate request detected. Please wait a moment before retrying.',
-//                     ),
-//                 );
-//                 return;
-//             }
-
-//             next();
-//         } catch (error) {
-//             next(error);
-//         }
-//     };
-// };
-
-// export const burstProtection = (scope: RateScope, windowMs = 10_000, maxBursts = 12) => {
-//     return async (req: Request, _res: Response, next: NextFunction) => {
-//         try {
-//             const client = redisSafe();
-//             const key = burstKey(req, scope);
-//             const ttlMs = String(windowMs);
-
-//             const script = `
-//                 local current = redis.call('INCR', KEYS[1])
-//                 if current == 1 then
-//                     redis.call('PEXPIRE', KEYS[1], ARGV[1])
-//                 end
-//                 local ttl = redis.call('PTTL', KEYS[1])
-//                 return { current, ttl }
-//             `;
-
-//             const result = (await client.eval(script, {
-//                 keys: [key],
-//                 arguments: [ttlMs],
-//             })) as [number | string, number | string];
-
-//             const count = Number(result[0]);
-//             const ttl = blockUntilTtlExpiry(result[1]);
-
-//             if (count > maxBursts) {
-//                 if (ttl > 0) {
-//                     // keep current TTL; no-op
-//                 }
-
-//                 next(
-//                     new AppError(
-//                         httpStatus.TOO_MANY_REQUESTS,
-//                         'Burst activity detected. Please slow down and retry.',
-//                     ),
-//                 );
-//                 return;
-//             }
-
-//             next();
-//         } catch (error) {
-//             next(error);
-//         }
-//     };
-// };

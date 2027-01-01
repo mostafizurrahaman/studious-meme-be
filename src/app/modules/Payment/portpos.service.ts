@@ -381,22 +381,6 @@ const verifyInvoice = async (invoiceId: string) => {
   );
 };
 
-const validateIpn = async (invoiceId: string, amount: number) => {
-  if (!invoiceId || !Number.isFinite(amount) || amount <= 0) {
-    throw new AppError(
-      httpStatus.BAD_REQUEST,
-      'Valid invoice id and amount are required for IPN validation.',
-    );
-  }
-
-  return requestPortPos<PortPosInvoiceDetailsResponse>(
-    `/invoice/ipn/${encodeURIComponent(invoiceId)}/${amount}`,
-    {
-      method: 'GET',
-    },
-  );
-};
-
 const refundPayment = async (invoiceId: string, amount: number) => {
   if (!invoiceId) {
     throw new AppError(
@@ -422,7 +406,6 @@ const refundPayment = async (invoiceId: string, amount: number) => {
 export const PortPosService = {
   createInvoice,
   verifyInvoice,
-  validateIpn,
   refundPayment,
   getRedirectUrl,
 };

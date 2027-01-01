@@ -3,8 +3,8 @@ import {
   actionLimiter,
   adminLimiter,
   auth,
-  burstProtection,
   duplicateSubmissionGuard,
+  paymentLimiter,
   paymentWebhookGuard,
   publicLimiter,
 } from '../../middlewares';
@@ -18,8 +18,7 @@ router
   .route('/portpos/init/:orderId')
   .post(
     auth(ROLE.USER, ROLE.ADMIN, ROLE.SUPER_ADMIN),
-    actionLimiter,
-    burstProtection('payment', 10_000, 8),
+    paymentLimiter,
     duplicateSubmissionGuard(),
     PaymentController.initiatePortPosPayment,
   );

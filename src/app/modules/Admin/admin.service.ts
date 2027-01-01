@@ -9,12 +9,13 @@ import { ROLE, TRole } from '../User/user.constant';
 import UserModel from '../User/user.model';
 import { IAdminCreatePayload } from './admin.interface';
 import { MulterFile } from '../../lib/upload';
-import { JwtPayload } from 'jsonwebtoken';
+
+type TRequester = { role?: string };
 
 // 1. createAdminIntoDB
 const createAdminIntoDB = async (
   payload: IAdminCreatePayload,
-  creatorUser?: JwtPayload | any,
+  creatorUser?: TRequester,
   imageFile?: MulterFile,
 ) => {
   const existing = await UserModel.isUserExistsByEmailWithPassword(
@@ -26,7 +27,7 @@ const createAdminIntoDB = async (
   }
 
   const creatorRole = creatorUser?.role;
-  let targetRole: TRole = ROLE.MODERATOR;
+  let targetRole: TRole;
 
   if (creatorRole === ROLE.SUPER_ADMIN) {
     targetRole = payload.role === ROLE.ADMIN ? ROLE.ADMIN : ROLE.MODERATOR;
@@ -75,7 +76,7 @@ const createAdminIntoDB = async (
 };
 
 // 2. getAllAdminsFromDB
-const getAllAdminsFromDB = async (requesterUser?: any) => {
+const getAllAdminsFromDB = async (requesterUser?: TRequester) => {
   const requesterRole = requesterUser?.role;
   const filter =
     requesterRole === ROLE.ADMIN
@@ -89,9 +90,9 @@ const getAllAdminsFromDB = async (requesterUser?: any) => {
 };
 
 // 3. getAdminByIdFromDB
-const getAdminByIdFromDB = async (userId: string, requesterUser?: any) => {
+const getAdminByIdFromDB = async (userId: string, requesterUser?: TRequester) => {
   const requesterRole = requesterUser?.role;
-  const filter: any = { _id: userId, isDeleted: { $ne: true } };
+  const filter: Record<string, unknown> = { _id: userId, isDeleted: { $ne: true } };
   if (requesterRole === ROLE.ADMIN) {
     filter.role = ROLE.MODERATOR;
   } else {
@@ -113,11 +114,11 @@ const getAdminByIdFromDB = async (userId: string, requesterUser?: any) => {
 const updateAdminIntoDB = async (
   userId: string,
   payload: Partial<IAdminCreatePayload> & { isActive?: boolean },
-  requesterUser?: any,
+  requesterUser?: TRequester,
   imageFile?: MulterFile,
 ) => {
   const requesterRole = requesterUser?.role;
-  const filter: any = { _id: userId, isDeleted: { $ne: true } };
+  const filter: Record<string, unknown> = { _id: userId, isDeleted: { $ne: true } };
   if (requesterRole === ROLE.ADMIN) {
     filter.role = ROLE.MODERATOR;
     if (payload.role && payload.role !== ROLE.MODERATOR) {
@@ -194,10 +195,10 @@ const deleteAdminFromDB = async (userId: string) => {
 const changeStaffPasswordInDB = async (
   userId: string,
   newPassword: string,
-  requesterUser?: any,
+  requesterUser?: TRequester,
 ) => {
   const requesterRole = requesterUser?.role;
-  const filter: any = { _id: userId, isDeleted: { $ne: true } };
+  const filter: Record<string, unknown> = { _id: userId, isDeleted: { $ne: true } };
 
   if (requesterRole === ROLE.ADMIN) {
     filter.role = ROLE.MODERATOR;

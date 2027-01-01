@@ -9,7 +9,7 @@ import {
   type TDeliveryArea,
   type TShippingZone,
 } from './order.constants';
-import { TPaymentMethod } from './order.interface';
+import { TOrderStatus, TPaymentMethod } from './order.interface';
 
 export type CodEligibilityInput = {
   subtotal: number;
@@ -86,6 +86,14 @@ export function calculateCodEligibility({
 
 export function normalizePaymentMethod(value: string): TPaymentMethod {
   return value === 'COD' ? 'CASH_ON_DELIVERY' : (value as TPaymentMethod);
+}
+
+// Keep in sync with client-side/src/lib/order-status.ts
+export function canChangeOrderStatus(from: TOrderStatus, to: TOrderStatus) {
+  // Cancelled stock is already back on sale; delivered goods are gone
+  if (from === 'CANCELLED' || from === 'DELIVERED') return false;
+  // Only the payment flow puts an order back to waiting for payment
+  return to !== 'PENDING_PAYMENT';
 }
 
 export function formatShippingZoneLabel(zone: TShippingZone) {

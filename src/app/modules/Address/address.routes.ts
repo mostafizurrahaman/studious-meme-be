@@ -6,7 +6,6 @@ import {
   duplicateSubmissionGuard,
   validateRequest,
 } from '../../middlewares';
-import { ROLE } from '../User/user.constant';
 import { AddressController } from './address.controllers';
 import { AddressValidation } from './address.validations';
 
