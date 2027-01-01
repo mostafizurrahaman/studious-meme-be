@@ -22,6 +22,7 @@ import { normalizePaymentMethod, resolveWeightKg } from './order.utils';
 import { COD_REASONS } from './order.constants';
 import { TrackingService } from '../Tracking/tracking.service';
 import { CouponService } from '../Coupon/coupon.service';
+import { CartService } from '../Cart/cart.service';
 import {
   DEFAULT_SELLING_UNIT,
   normalizeSellingUnit,
@@ -418,6 +419,15 @@ const createOrderIntoDB = async (
     });
 
     if (normalizedPaymentMethod === 'CASH_ON_DELIVERY') {
+      // PortPOS orders keep the cart until the payment succeeds (see
+      // finalizePaymentFromGateway). Integration orders do not use a cart.
+      if (!options.source) {
+        await CartService.removeOrderedItemsFromCart(
+          user._id,
+          items.map(item => item.product),
+        );
+      }
+
       const recipientEmail = (
         payload.customer.email ||
         user.email ||

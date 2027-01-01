@@ -198,6 +198,53 @@ const clearCartFromDB = async (user: IUser) => {
   return cart.toObject();
 };
 
+/**
+ * Removes ordered products from the user's saved cart; other items stay.
+ * Never throws: the order is already placed, so a cart problem must not fail it.
+ */
+const removeOrderedItemsFromCart = async (
+  userId: unknown,
+  productIds: unknown[],
+) => {
+  try {
+    const ids = productIds.map(id => new Types.ObjectId(String(id)));
+
+    // One atomic update, so an item added at the same moment is not lost
+    await CartModel.updateOne(
+      { user: new Types.ObjectId(String(userId)), 'items.product': { $in: ids } },
+      [
+        {
+          $set: {
+            items: {
+              $filter: {
+                input: '$items',
+                cond: { $not: [{ $in: ['$$this.product', ids] }] },
+              },
+            },
+          },
+        },
+        {
+          $set: {
+            subtotal: {
+              $sum: {
+                $map: {
+                  input: '$items',
+                  in: { $multiply: ['$$this.quantity', '$$this.priceSnapshot'] },
+                },
+              },
+            },
+            totalItems: { $sum: '$items.quantity' },
+          },
+        },
+      ],
+      { updatePipeline: true },
+    );
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.error('Failed to remove ordered items from cart:', error);
+  }
+};
+
 const getMyCartFromDB = async (user: IUser) => {
   const cart = await CartModel.findOne({ user: user._id })
     .populate('items.product')
@@ -306,6 +353,7 @@ export const CartService = {
   updateCartItemIntoDB,
   removeCartItemFromDB,
   clearCartFromDB,
+  removeOrderedItemsFromCart,
   getMyCartFromDB,
   getAllCartsFromDB,
   getCartInsightsFromDB,
