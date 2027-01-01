@@ -10,7 +10,7 @@ const couponItemSchema = z.object({
     .positive({ message: 'Quantity must be at least 1!' }),
   weightKg: z
     .number()
-    .positive({ message: 'Weight must be positive!' })
+    .nonnegative({ message: 'Weight must be at least 0!' })
     .optional(),
   isNoCOD: z.boolean().optional(),
 });

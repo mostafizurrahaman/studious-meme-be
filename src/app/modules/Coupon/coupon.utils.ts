@@ -3,6 +3,7 @@ import {
   calculateShippingCharge,
   deriveShippingZone,
   getTotalWeightKg,
+  resolveWeightKg,
 } from '../Order/order.utils';
 import type {
   TCouponCheckoutInput,
@@ -50,9 +51,7 @@ export const buildCouponCheckoutBase = (
   const totalWeightKg = getTotalWeightKg(
     payload.items.reduce(
       (sum, item) =>
-        sum +
-        (Number.isFinite(item.weightKg ?? 1) ? (item.weightKg ?? 1) : 1) *
-          item.quantity,
+        sum + resolveWeightKg(item.weightKg) * item.quantity,
       0,
     ),
   );

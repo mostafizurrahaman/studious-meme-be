@@ -112,9 +112,18 @@ const productBaseSchema = z.object({
     .trim()
     .min(1, { message: 'Category is required!' }),
   subCategorySlug: z.string().optional(),
-  weightKg: z.coerce
-    .number({ error: 'Weight is required!' })
-    .min(0.01, { message: 'Weight must be greater than 0!' }),
+  // Blank = 1 kg. No .default() here: productUpdateSchema shares this shape and
+  // a default would reset the weight on partial updates.
+  weightKg: z.preprocess(
+    value =>
+      value === null || (typeof value === 'string' && value.trim() === '')
+        ? 1
+        : value,
+    z.coerce
+      .number({ error: 'Weight must be a number!' })
+      .min(1, { message: 'Weight must be at least 1 kg!' })
+      .optional(),
+  ),
   stock: z.preprocess(
     value => {
       if (value === '' || value === null) return null;
@@ -329,6 +338,7 @@ export const ProductValidation = {
   productCreateSchema: z.object({
     body: productBaseSchema.extend({
       sellingUnit: sellingUnitSchema.default(DEFAULT_SELLING_UNIT),
+      weightKg: productBaseSchema.shape.weightKg.default(1),
     }),
   }),
   productUpdateSchema: z.object({

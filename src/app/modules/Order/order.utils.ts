@@ -1,7 +1,9 @@
 import {
   COD_MIN_SUBTOTAL_BDT,
   COD_REASONS,
+  DEFAULT_WEIGHT_KG,
   DELIVERY_AREA,
+  MIN_WEIGHT_KG,
   SHIPPING_RULES,
   SHIPPING_ZONE,
   type TDeliveryArea,
@@ -88,6 +90,14 @@ export function normalizePaymentMethod(value: string): TPaymentMethod {
 
 export function formatShippingZoneLabel(zone: TShippingZone) {
   return zone === SHIPPING_ZONE.INSIDE_DHAKA ? 'Inside Dhaka' : 'Outside Dhaka';
+}
+
+export function resolveWeightKg(value?: number | null) {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= MIN_WEIGHT_KG
+    ? value
+    : DEFAULT_WEIGHT_KG;
 }
 
 export function getTotalWeightKg(totalWeightKg: number) {

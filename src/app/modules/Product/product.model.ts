@@ -70,7 +70,7 @@ const productSchema = new Schema<IProduct>(
       required: true,
       index: true,
     },
-    weightKg: { type: Number, required: true, min: 0.01, default: 1 },
+    weightKg: { type: Number, required: true, min: 1, default: 1 },
     sellingUnit: { type: String, trim: true, default: DEFAULT_SELLING_UNIT },
     stock: { type: Number, min: 0, default: null },
     rating: { type: Number, required: true, min: 0 },

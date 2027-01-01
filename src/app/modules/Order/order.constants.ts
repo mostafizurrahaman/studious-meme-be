@@ -1,5 +1,10 @@
 export const COD_MIN_SUBTOTAL_BDT = 1000;
 
+// Used when a product has no usable weight (older catalog rows have 0).
+// Keep in sync with client-side/src/lib/fulfillment.ts
+export const DEFAULT_WEIGHT_KG = 1;
+export const MIN_WEIGHT_KG = 0.01;
+
 export const DELIVERY_AREA = {
   INSIDE_DHAKA: 'INSIDE_DHAKA',
   OUTSIDE_DHAKA: 'OUTSIDE_DHAKA',
