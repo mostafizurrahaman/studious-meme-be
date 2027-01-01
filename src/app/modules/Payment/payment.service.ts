@@ -10,6 +10,7 @@ import { PortPosService } from './portpos.service';
 import { sendOrderConfirmationEmail, sendOrderStatusSms } from '../../utils';
 import { normalizePhone } from '../User/user.identifier';
 import { TrackingService } from '../Tracking/tracking.service';
+import { CartService } from '../Cart/cart.service';
 
 type PortPosInitiationResult = {
   orderId: string;
@@ -34,6 +35,7 @@ type PortPosOrderLean = {
   orderId: string;
   user: unknown;
   items: Array<{
+    product: unknown;
     title: string;
     sku: string;
     quantity: number;
@@ -323,8 +325,14 @@ const finalizePaymentFromGateway = async (
     void TrackingService.trackPurchase(order.orderId);
   }
 
-  // Only on the first transition, so repeat IPNs never re-send the SMS
+  // Only on the first transition, so repeat IPNs never re-send the SMS or
+  // remove items the customer added again later
   if (shouldSendConfirmationEmail) {
+    await CartService.removeOrderedItemsFromCart(
+      order.user,
+      order.items.map(item => item.product),
+    );
+
     void sendOrderStatusSms(
       normalizePhone(order.customer.phone) ?? order.customer.phone,
       'PAID',
