@@ -18,7 +18,7 @@ import {
   TPaymentMethodInput,
   TPaymentStatus,
 } from './order.interface';
-import { normalizePaymentMethod } from './order.utils';
+import { normalizePaymentMethod, resolveWeightKg } from './order.utils';
 import { COD_REASONS } from './order.constants';
 import { TrackingService } from '../Tracking/tracking.service';
 import { CouponService } from '../Coupon/coupon.service';
@@ -79,19 +79,6 @@ const parsePrice = (value: number) => {
   return value;
 };
 
-const parseWeight = (value: number | undefined) => {
-  const weight = Number(value ?? 1);
-
-  if (!Number.isFinite(weight) || weight < 0.01) {
-    throw new AppError(
-      httpStatus.BAD_REQUEST,
-      'Invalid product weight found in catalog.',
-    );
-  }
-
-  return weight;
-};
-
 const getAvailableStock = (value: number | null | undefined) =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
 
@@ -102,6 +89,7 @@ const resolveSellingUnit = (value: unknown) => {
 const createOrderId = () =>
   `ORD-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
 
+// Returns true only when stock was actually reduced (null stock = not tracked).
 const decrementProductStock = async (sku: string, quantity: number) => {
   const currentProduct = await ProductModel.findOne({ sku, isActive: true })
     .select('stock')
@@ -117,7 +105,7 @@ const decrementProductStock = async (sku: string, quantity: number) => {
   const availableStock = getAvailableStock(currentProduct.stock);
 
   if (availableStock === null) {
-    return currentProduct;
+    return false;
   }
 
   const updated = await ProductModel.findOneAndUpdate(
@@ -135,7 +123,7 @@ const decrementProductStock = async (sku: string, quantity: number) => {
 
   notifyProductChangedBySku(sku);
 
-  return updated;
+  return true;
 };
 
 const resolveName = (value: unknown) => {
@@ -160,7 +148,7 @@ const buildOrderSnapshot = (
   quantity: number,
 ): IOrderItemSnapshot => {
   const unitPrice = parsePrice(product.price);
-  const weightKg = parseWeight(product.weightKg);
+  const weightKg = resolveWeightKg(product.weightKg);
 
   return {
     product: product._id as never,
@@ -345,8 +333,13 @@ const createOrderIntoDB = async (
     });
 
     for (const item of payload.items) {
-      await decrementProductStock(item.sku, item.quantity);
-      updatedStocks.push({ sku: item.sku, quantity: item.quantity });
+      const decremented = await decrementProductStock(item.sku, item.quantity);
+
+      // Only roll back what was reduced: $inc on a null stock throws and hides
+      // the real error.
+      if (decremented) {
+        updatedStocks.push({ sku: item.sku, quantity: item.quantity });
+      }
     }
 
     const {

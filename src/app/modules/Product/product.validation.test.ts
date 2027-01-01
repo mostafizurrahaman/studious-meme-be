@@ -138,4 +138,35 @@ describe('Product Validation - Critical Paths', () => {
       }
     });
   });
+
+  describe('weightKg', () => {
+    const create = (weight: Record<string, unknown>) => {
+      const { weightKg: _weightKg, ...rest } = validProductBase;
+      void _weightKg;
+      return ProductValidation.productCreateSchema.safeParse({
+        body: { ...rest, ...weight },
+      });
+    };
+
+    it('defaults to 1 kg when missing or blank', () => {
+      for (const weight of [{}, { weightKg: '' }, { weightKg: null }]) {
+        expect(create(weight).data?.body.weightKg).toBe(1);
+      }
+    });
+
+    it('rejects a weight below 1 kg and keeps a valid one', () => {
+      expect(create({ weightKg: 0 }).success).toBe(false);
+      expect(create({ weightKg: 0.5 }).success).toBe(false);
+      expect(create({ weightKg: '2.5' }).data?.body.weightKg).toBe(2.5);
+    });
+
+    it('does not touch the weight on an update that omits it', () => {
+      const result = ProductValidation.productUpdateSchema.safeParse({
+        params: { slug: 'test-product' },
+        body: { price: 1500 },
+      });
+
+      expect(result.data?.body.weightKg).toBeUndefined();
+    });
+  });
 });

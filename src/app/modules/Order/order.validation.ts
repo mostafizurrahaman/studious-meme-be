@@ -11,14 +11,18 @@ const orderItemSchema = z.object({
     .positive({ message: 'Quantity must be at least 1!' }),
 });
 
+// Tracking is best-effort: an oversized value is dropped, never blocks an order.
+const trackingString = (max: number) =>
+  z.string().trim().max(max).optional().catch(undefined);
+
 const trackingDataSchema = z
   .object({
-    gaClientId: z.string().trim().max(100).optional(),
-    fbp: z.string().trim().max(200).optional(),
-    fbc: z.string().trim().max(400).optional(),
-    clientIp: z.string().trim().max(64).optional(),
-    userAgent: z.string().trim().max(500).optional(),
-    eventSourceUrl: z.string().trim().max(1000).optional(),
+    gaClientId: trackingString(100),
+    fbp: trackingString(200),
+    fbc: trackingString(1000),
+    clientIp: trackingString(64),
+    userAgent: trackingString(1000),
+    eventSourceUrl: trackingString(1000),
   })
   .optional();
 
